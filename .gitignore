@@ -1,0 +1,44 @@
+# ── Dependencies ──
+node_modules/
+
+# ── Build ──
+.next/
+out/
+build/
+dist/
+
+# ── Environment ──
+.env
+.env.local
+
+# ── Data (user-generated, not committed) ──
+data/
+  !data/panels/.gitkeep
+  !data/cover_cache/.gitkeep
+cache/
+
+# ── Logs ──
+*.log
+server.log
+
+# ── TypeScript ──
+tsconfig.tsbuildinfo
+*.tsbuildinfo
+
+# ── Python ──
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+
+# ── IDE ──
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# ── OS ──
+.DS_Store
+Thumbs.db

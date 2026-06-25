@@ -1,0 +1,85 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Living Panel — prototype</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui}
+  #c{display:block;width:100vw;height:100vh}
+  .cap{position:fixed;left:0;right:0;bottom:0;padding:14px 18px;color:#ddd;
+       background:linear-gradient(transparent,rgba(0,0,0,.65));font-size:13px;line-height:1.4}
+  .cap b{color:#fff}
+  .hint{position:fixed;top:12px;right:14px;color:#888;font-size:12px}
+</style>
+<canvas id="c"></canvas>
+<div class="cap"><b>Living Panel — depth parallax (WebGL, 60fps, zero generation)</b><br>
+  Dungeon Crawler Carl · opening scene. The still + a depth map; the browser GPU fakes 2.5D motion.
+  Move your mouse to steer the camera.</div>
+<div class="hint">prototype</div>
+<script>
+const SRC = "panel_0002.png", DEPTH = "panel_0002_depth.png";
+const cv = document.getElementById("c");
+const gl = cv.getContext("webgl");
+
+const vs = `attribute vec2 p; varying vec2 vUv;
+void main(){ vUv = p*0.5+0.5; gl_Position = vec4(p,0.0,1.0); }`;
+const fs = `precision highp float; varying vec2 vUv;
+uniform sampler2D uColor, uDepth;
+uniform vec2 uCam;      // camera offset (parallax steer)
+uniform float uZoom;    // overscan + ken-burns breathing
+uniform float uAmp;     // parallax strength
+uniform vec2 uCover;    // aspect-fit (cover) scale
+void main(){
+  vec2 c = (vUv - 0.5) / uCover;      // letterbox-correct to image aspect
+  c /= uZoom;                          // overscan so motion never shows edges
+  vec2 uv = c + 0.5;
+  float d = texture2D(uDepth, uv).r;   // near = bright
+  vec2 disp = (d - 0.5) * uAmp * uCam; // nearer pixels shift more
+  gl_FragColor = texture2D(uColor, uv + disp);
+}`;
+function sh(t,s){const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);
+  if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))throw gl.getShaderInfoLog(o);return o;}
+const prog=gl.createProgram();
+gl.attachShader(prog,sh(gl.VERTEX_SHADER,vs));gl.attachShader(prog,sh(gl.FRAGMENT_SHADER,fs));
+gl.linkProgram(prog);gl.useProgram(prog);
+const buf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buf);
+gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,-1,1,1,-1,1,1]),gl.STATIC_DRAW);
+const loc=gl.getAttribLocation(prog,"p");gl.enableVertexAttribArray(loc);
+gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
+const U=n=>gl.getUniformLocation(prog,n);
+
+let imgAspect=1216/832;
+function tex(unit,url){return new Promise(res=>{
+  const im=new Image();im.onload=()=>{
+    gl.activeTexture(gl.TEXTURE0+unit);const t=gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D,t);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,true);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB,gl.RGB,gl.UNSIGNED_BYTE,im);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+    imgAspect=im.width/im.height;res(t);
+  };im.src=url;});}
+
+let mx=0,my=0,tmx=0,tmy=0;
+addEventListener("mousemove",e=>{tmx=(e.clientX/innerWidth-0.5)*2;tmy=(e.clientY/innerHeight-0.5)*2;});
+function resize(){cv.width=innerWidth;cv.height=innerHeight;gl.viewport(0,0,cv.width,cv.height);}
+addEventListener("resize",resize);resize();
+
+Promise.all([tex(0,SRC),tex(1,DEPTH)]).then(()=>{
+  gl.uniform1i(U("uColor"),0);gl.uniform1i(U("uDepth"),1);
+  gl.uniform1f(U("uAmp"),0.045);
+  const t0=performance.now();
+  (function frame(now){
+    const t=(now-t0)/1000;
+    // ease mouse, add a slow autonomous orbit so it lives even untouched
+    mx+=(tmx-mx)*0.04; my+=(tmy-my)*0.04;
+    const camX=mx*0.6+Math.sin(t*0.25)*0.5, camY=my*0.6+Math.sin(t*0.19)*0.4;
+    gl.uniform2f(U("uCam"),camX,camY);
+    gl.uniform1f(U("uZoom"),1.14+Math.sin(t*0.08)*0.05);   // ken-burns breathing
+    // cover-fit the image to the viewport
+    const va=innerWidth/innerHeight;
+    let cx=1,cy=1; if(va>imgAspect){cy=imgAspect/va;}else{cx=va/imgAspect;}
+    gl.uniform2f(U("uCover"),cx,cy);
+    gl.drawArrays(gl.TRIANGLES,0,6);
+    requestAnimationFrame(frame);
+  })(t0);
+});
+</script>
