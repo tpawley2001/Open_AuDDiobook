@@ -15,11 +15,12 @@ Strategy:
 
 import json, os, re, sys, time, urllib.request
 
-LLAMASWAP = os.environ.get("LLAMASWAP_URL", "http://127.0.0.1:9292/v1/chat/completions")
+LLAMASWAP = os.environ.get("LLAMASWAP_URL", "http://127.0.0.1:10099/v1/chat/completions")
 API = os.environ.get("AUDIOBOOKS_API", "http://127.0.0.1:3002")
-BOOK_ID = int(sys.argv[1]) if len(sys.argv) > 1 else 9074
+BOOK_ID = 9074
 
-PANELS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "panels")
+PANELS_DIR = os.environ.get("PANELS_DIR", os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "panels"))
 PLAN_PATH = os.path.join(PANELS_DIR, f"{BOOK_ID}.json")
 BIBLE_PATH = os.path.join(PANELS_DIR, f"{BOOK_ID}.bible.json")
 

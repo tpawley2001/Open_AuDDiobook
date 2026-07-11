@@ -1,6 +1,7 @@
 import { join } from 'path';
 
-// Audiobook reader configuration. All settings overridable via .env.
+// Audiobook reader configuration. Overridable via .env; sensible defaults
+// All settings overridable via .env.
 export const LIBRARY_DIR =
   process.env.AUDIOBOOK_LIBRARY || join(process.cwd(), 'books');
 
@@ -15,9 +16,7 @@ export const CACHE_DIR =
 export const COVER_CACHE_DIR =
   process.env.COVER_CACHE_DIR || join(process.cwd(), 'data', 'cover_cache');
 
-// OpenAI-compatible TTS endpoint. Any OpenAI TTS API can be used
-// (Kokoro, ElevenLabs, OpenAI TTS, etc.).
-export const TTS_URL =
-  process.env.TTS_URL || process.env.KOKORO_URL || 'http://127.0.0.1:8882/v1';
+export const KOKORO_URL =
+  process.env.KOKORO_URL || 'http://127.0.0.1:8882/v1';
 
-export const DEFAULT_VOICE = process.env.TTS_VOICE || process.env.KOKORO_VOICE || 'af_heart';
+export const DEFAULT_VOICE = process.env.KOKORO_VOICE || 'af_heart';

@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { TTS_URL } from '../_lib/config';
+import { KOKORO_URL } from '../_lib/config';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -28,7 +28,7 @@ const FALLBACK = [
 // GET /api/books/voices -> available Kokoro voice ids (proxied; cached client-side)
 export async function GET() {
   try {
-    const r = await fetch(`${TTS_URL}/audio/voices`, { signal: AbortSignal.timeout(4000) });
+    const r = await fetch(`${KOKORO_URL}/audio/voices`, { signal: AbortSignal.timeout(4000) });
     if (r.ok) {
       const j = await r.json();
       const voices: string[] = Array.isArray(j?.voices)

@@ -8,8 +8,8 @@ const inter = Inter({
 });
 
 export const metadata: Metadata = {
-  title: "Audiobooks",
-  description: "Personal audiobook library — EPUB reader + Kokoro TTS",
+  title: "AuDDiobooks",
+  description: "Personal AuDDiobooks library — EPUB reader + Kokoro TTS",
   // Explicit icon config — only the favicon, no Apple Touch Icon.
   // Next.js auto-generates appropriate <link rel="icon"> tags from
   // app/icon.png (any size) at build time; we pin it here so no

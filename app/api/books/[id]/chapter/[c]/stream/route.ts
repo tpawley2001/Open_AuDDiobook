@@ -4,7 +4,8 @@ import { existsSync } from 'fs';
 import { join } from 'path';
 import { getBook } from '../../../../_lib/db';
 import { parseStructure, chapterSegments } from '../../../../_lib/epub';
-import { CACHE_DIR, TTS_URL, DEFAULT_VOICE } from '../../../../_lib/config';
+import { CACHE_DIR, KOKORO_URL, DEFAULT_VOICE } from '../../../../_lib/config';
+import { ttsNormalizeCaps } from '../../../../_lib/ttsText';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -25,7 +26,8 @@ export async function GET(
   if (!VOICE_RE.test(voice)) voice = DEFAULT_VOICE;
   let speed = parseFloat(sp.get('speed') || '1');
   if (!Number.isFinite(speed) || speed < 0.5 || speed > 2) speed = 1;
-  const speedKey = speed.toFixed(2);
+  // n1 = caps-normalization cache version (spelled-out caps in old entries)
+  const speedKey = `${speed.toFixed(2)}n1`;
 
   const bookId = parseInt(id, 10);
   const cIdx = parseInt(c, 10);
@@ -77,11 +79,11 @@ export async function GET(
 
     // Synthesize via Kokoro
     try {
-      const r = await fetch(`${TTS_URL}/audio/speech`, {
+      const r = await fetch(`${KOKORO_URL}/audio/speech`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          model: 'kokoro', input: text, voice, response_format: 'mp3', speed,
+          model: 'kokoro', input: ttsNormalizeCaps(text), voice, response_format: 'mp3', speed,
         }),
       });
       if (!r.ok) {

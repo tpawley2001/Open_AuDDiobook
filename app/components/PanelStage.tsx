@@ -36,6 +36,7 @@ export default function PanelStage({
   const [noPlan, setNoPlan] = useState(false);
   const [cinema, setCinema] = useState(false);
   const sceneRef = useRef<number | null>(null);
+  const urlRef = useRef<string | null>(null);
   const pollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevChapterRef = useRef(chapterIdx);
   const planVersionRef = useRef<number>(0);
@@ -64,7 +65,12 @@ export default function PanelStage({
         sceneRef.current = null;  // force re-detection of the same scene
       }
 
-      if (d.url && d.sceneIdx !== sceneRef.current) {
+      // Swap when the image URL changes — not just the scene idx. The URL is
+      // versioned by render mtime, so a re-render of the SAME scene (cache
+      // clear, plan regen) also triggers a fresh fetch; comparing scene idx
+      // alone left the stage stuck on a stale (or 404'd) image forever.
+      if (d.url && d.url !== urlRef.current) {
+        urlRef.current = d.url;
         sceneRef.current = d.sceneIdx;
         setLayers((L) => ({ prev: L.cur, cur: d.url! }));
       }
@@ -191,6 +197,40 @@ export default function PanelStage({
           border: 'none', color: '#fff', background: 'rgba(0,0,0,0.55)', backdropFilter: 'blur(4px)',
         }}><Maximize2 size={15} /></button>
 
+        {/* refresh / regenerate button — click: re-render THIS scene only
+            (fast recovery); shift+click: full clear-cache for the book */}
+        <button onClick={async (e) => {
+          e.stopPropagation();
+          const full = e.shiftKey;
+          const btn = e.currentTarget;
+          btn.style.pointerEvents = 'none';
+          btn.style.opacity = '0.5';
+          try {
+            await fetch(`/api/books/${bookId}/panel`, {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(full
+                ? { action: 'refresh' }
+                : { action: 'refresh', chapter: chapterIdx, seg: segIdx }),
+            });
+            // clear local layers so the crossfade shows the spinner
+            setLayers({ cur: null, prev: null });
+            setStatus('rendering');
+            sceneRef.current = null;
+            urlRef.current = null;
+            // force a re-poll immediately
+            if (pollRef.current) clearTimeout(pollRef.current);
+            pollRef.current = setTimeout(poll, 100);
+          } finally {
+            btn.style.pointerEvents = '';
+            btn.style.opacity = '';
+          }
+        }} title="Re-render this panel (Shift+click: clear ALL panels for this book)" style={{
+          position: 'absolute', right: 46, top: 10, width: 30, height: 30, borderRadius: 8,
+          display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer',
+          border: 'none', color: '#fff', background: 'rgba(0,0,0,0.55)', backdropFilter: 'blur(4px)',
+          fontSize: 14, fontWeight: 700,
+        }}>↻</button>
+
         {/* inline caption overlay (visible when segments are loaded) */}
         {segmentText && (
           <div style={{
@@ -211,7 +251,7 @@ export default function PanelStage({
           {/* Image — top section, fills available space */}
           <div
             onClick={onImageClick}
-            style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: 0 }}
+            style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: 0, position: 'relative' }}
           >
             {layers.cur ? imageStack(true) : <ImageOff size={40} color="#555" />}
           </div>

@@ -21,6 +21,15 @@ const NON_NARRATIVE_TITLE = /^(copyright|title page|dedication|epigraph|contents
 // Catch promotional backmatter whose title doesn't START with a known
 // keyword but CONTAINS one (e.g. "The page where we tout Facebook...").
 const NON_NARRATIVE_TITLE_CONTAINS = /\b(facebook groups?|newsletter|review|please review|connect with|sign up for|mailing list|patreon|goodreads|bookbub)\b/i;
+// Same signal as the two title regexes above, but checked against the
+// chapter's actual TEXT instead of its title. Copyright pages, "also by
+// this author" ad inserts, and mailing-list pitches frequently have no real
+// <h1> — epub.ts then falls back to a generic "Section N" label, which
+// never matches a title-based filter no matter how it's phrased. "all
+// rights reserved" / "work of fiction... names, characters" are boilerplate
+// that is near-universal on copyright pages and essentially never appears
+// in actual narrative prose, so this is safe to check unconditionally.
+const NON_NARRATIVE_CONTENT = /all rights reserved|work of fiction\.?\s*names,?\s*characters|sign up for (?:my|the|our) (?:newsletter|mailing list)|join (?:my|the|our) mailing list/i;
 
 export async function GET(
   _req: Request, { params }: { params: Promise<{ id: string }> },
@@ -34,26 +43,30 @@ export async function GET(
   let chapterError: string | null = null;
   try {
     const struct = await parseStructure(book.epub_path);
-    // Fetch segments for each spine item in parallel to count words.
+    // Fetch segments for each spine item in parallel to count words and
+    // grab a lead snippet for the content-based frontmatter check.
     // Cached after first call (structCache + the zip loader's own cache).
-    const counts = await Promise.all(
+    const info = await Promise.all(
       struct.chapters.map(async (c) => {
         try {
           const segs = await chapterSegments(book.epub_path, c.href);
-          return segs.reduce((n, s) => n + s.split(/\s+/).filter(Boolean).length, 0);
+          const words = segs.reduce((n, s) => n + s.split(/\s+/).filter(Boolean).length, 0);
+          const lead = segs.join(' ').slice(0, 800);
+          return { words, lead };
         } catch {
-          return 0;
+          return { words: 0, lead: '' };
         }
       }),
     );
     for (let i = 0; i < struct.chapters.length; i++) {
       const c = struct.chapters[i];
-      const w = counts[i];
-      // A chapter is kept only if it has enough content AND its title
-      // doesn't match frontmatter/backmatter patterns.
+      const { words: w, lead } = info[i];
+      // A chapter is kept only if it has enough content AND neither its
+      // title nor its actual text matches a frontmatter/backmatter pattern.
       const titleLooksFront = NON_NARRATIVE_TITLE.test((c.title || '').trim())
                             || NON_NARRATIVE_TITLE_CONTAINS.test((c.title || '').trim());
-      const keep = w >= MIN_CHAPTER_WORDS && !titleLooksFront;
+      const contentLooksFront = NON_NARRATIVE_CONTENT.test(lead);
+      const keep = w >= MIN_CHAPTER_WORDS && !titleLooksFront && !contentLooksFront;
       if (keep) {
         chapters.push({ idx: c.idx, title: c.title });
       } else {

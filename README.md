@@ -1,4 +1,4 @@
-# Audiobooks — TTS-powered EPUB Reader
+# AuDDiobooks — TTS-powered EPUB Reader
 
 A self-hosted, AI-powered audiobook reader with:
 - **Listen mode**: TTS narration via any OpenAI-compatible voice API (Kokoro, etc.)
@@ -23,8 +23,8 @@ Built with Next.js (React/TypeScript) on the frontend, Python pipelines for inde
 
 ```bash
 # 1. Clone & install
-git clone <repo-url> audiobooks
-cd audiobooks
+git clone <repo-url> auddiobooks
+cd auddiobooks
 npm install
 
 # 2. Configure
@@ -55,7 +55,7 @@ Open `http://localhost:3002` in your browser.
 ## Architecture
 
 ```
-audiobooks/
+auddiobooks/
 ├── app/                          # Next.js App Router
 │   ├── api/books/                # REST API endpoints
 │   │   ├── _lib/config.ts        # Environment config
@@ -207,7 +207,7 @@ A sample service file for running as a system daemon:
 
 ```ini
 [Unit]
-Description=Audiobooks Next.js App
+Description=AuDDiobooks Next.js App
 After=network.target
 Wants=kokoro-tts.service
 
@@ -215,7 +215,7 @@ Wants=kokoro-tts.service
 Type=simple
 User=your-user
 Group=your-group
-WorkingDirectory=/path/to/audiobooks
+WorkingDirectory=/path/to/auddiobooks
 ExecStart=/usr/bin/npm run start
 Restart=always
 RestartSec=5

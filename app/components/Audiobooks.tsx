@@ -3,8 +3,9 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   Search, Play, Pause, SkipBack, SkipForward, ChevronLeft,
-  ChevronRight, BookOpen, Loader2, Mic2, List, X, Filter, Calendar, Tag, Files, ChevronDown,
+  ChevronRight, BookOpen, Book, Loader2, Mic2, List, X, Filter, Calendar, Tag, Files, ChevronDown,
   Bookmark as BookmarkIcon, BookmarkPlus, Trash2, Pencil, Image,
+  ListPlus, ListX,
 } from 'lucide-react';
 import Duplicates from './Duplicates';
 import PanelStage from './PanelStage';
@@ -28,6 +29,7 @@ interface Listing {
   facets: { genres: GenreFacet[] };
 }
 interface ContinueItem extends BookListItem { chapter_idx: number; seg_idx: number; updated_at: string | null; }
+interface ReadNextItem extends BookListItem { added_at: string | null; }
 interface Chapter { idx: number; title: string; }
 interface Progress {
   chapter_idx: number; seg_idx: number; position_sec: number;
@@ -87,11 +89,12 @@ export default function Audiobooks() {
   const [addedPreset, setAddedPreset] = useState<string>('all');
   const [pubPreset, setPubPreset] = useState<number>(0);
   const [hideDupes, setHideDupes] = useState(true);
-  const [sort, setSort] = useState<'author' | 'added' | 'title' | 'file_date'>('author');
+  const [sort, setSort] = useState<'author' | 'added' | 'title' | 'file_date'>('added');
   const [listing, setListing] = useState<Listing | null>(null);
   const [page, setPage] = useState(1);
   const [loadingList, setLoadingList] = useState(false);
   const [continueItems, setContinueItems] = useState<ContinueItem[]>([]);
+  const [readNextItems, setReadNextItems] = useState<ReadNextItem[]>([]);
 
   const buildListUrl = useCallback((q: string, p: number) => {
     const sp = new URLSearchParams();
@@ -123,12 +126,22 @@ export default function Audiobooks() {
     } catch { /* ignore */ }
   }, []);
 
+  const fetchReadNext = useCallback(async () => {
+    try {
+      const r = await fetch('/api/books/read-next');
+      const d = await r.json();
+      setReadNextItems(d.books || []);
+    } catch { /* ignore */ }
+  }, []);
+
   useEffect(() => {
     const t = setTimeout(() => fetchList(query, page), 300);
     return () => clearTimeout(t);
   }, [query, page, fetchList]);
   useEffect(() => { setPage(1); }, [query, selectedGenres, addedPreset, pubPreset, hideDupes, sort]);
-  useEffect(() => { if (openBookId === null) fetchContinue(); }, [openBookId, fetchContinue]);
+  useEffect(() => {
+    if (openBookId === null) { fetchContinue(); fetchReadNext(); }
+  }, [openBookId, fetchContinue, fetchReadNext]);
 
   const filtersActive = selectedGenres.length > 0 || addedPreset !== 'all' || pubPreset !== 0;
   const clearFilters = useCallback(() => {
@@ -150,6 +163,24 @@ export default function Audiobooks() {
     try {
       await fetch(`/api/books/${id}/progress`, { method: 'DELETE' });
       setContinueItems((cur) => cur.filter((b) => b.id !== id));
+    } catch { /* ignore */ }
+  }, []);
+
+  const handleAddReadNext = useCallback(async (id: number) => {
+    try {
+      await fetch('/api/books/read-next', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id }),
+      });
+      fetchReadNext();
+    } catch { /* ignore */ }
+  }, [fetchReadNext]);
+
+  const handleRemoveReadNext = useCallback(async (id: number) => {
+    try {
+      await fetch(`/api/books/read-next/${id}`, { method: 'DELETE' });
+      setReadNextItems((cur) => cur.filter((b) => b.id !== id));
     } catch { /* ignore */ }
   }, []);
 
@@ -175,6 +206,9 @@ export default function Audiobooks() {
           page={page} setPage={setPage}
           continueItems={continueItems}
           onRemoveContinue={handleRemoveContinue}
+          readNextItems={readNextItems}
+          onAddReadNext={handleAddReadNext}
+          onRemoveReadNext={handleRemoveReadNext}
           selectedGenres={selectedGenres} onToggleGenre={toggleGenre}
           addedPreset={addedPreset} setAddedPreset={setAddedPreset}
           pubPreset={pubPreset} setPubPreset={setPubPreset}
@@ -201,6 +235,7 @@ const subTabBtn = (on: boolean): React.CSSProperties => ({
 function Library({
   query, setQuery, listing, loading, page, setPage, continueItems, onOpen,
   onRemoveContinue,
+  readNextItems, onAddReadNext, onRemoveReadNext,
   selectedGenres, onToggleGenre,
   addedPreset, setAddedPreset, pubPreset, setPubPreset,
   hideDupes, setHideDupes,
@@ -212,6 +247,9 @@ function Library({
   page: number; setPage: (n: number) => void;
   continueItems: ContinueItem[];
   onRemoveContinue: (id: number) => void;
+  readNextItems: ReadNextItem[];
+  onAddReadNext: (id: number) => void;
+  onRemoveReadNext: (id: number) => void;
   selectedGenres: string[]; onToggleGenre: (g: string) => void;
   addedPreset: string; setAddedPreset: (v: string) => void;
   pubPreset: number; setPubPreset: (n: number) => void;
@@ -221,7 +259,43 @@ function Library({
   onOpen: (id: number) => void;
 }) {
   const showContinue = !query.trim() && !filtersActive && continueItems.length > 0;
+  const showReadNext = !query.trim() && !filtersActive && readNextItems.length > 0;
+  const readNextIds = useMemo(() => new Set(readNextItems.map((b) => b.id)), [readNextItems]);
   const totalPages = listing ? Math.max(1, Math.ceil(listing.total / listing.pageSize)) : 1;
+
+  // Right-click context menu on library cards: add/remove "To read next".
+  const [menu, setMenu] = useState<{ x: number; y: number; book: BookListItem } | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menu) return;
+    // Close on outside interaction only — checked via ref.contains, NOT
+    // stopPropagation: React delegates events at document in the App Router,
+    // so a same-node document listener still fires and would unmount the menu
+    // on mousedown, before the button's click can complete.
+    const close = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenu(null);
+    };
+    const closeScroll = (e: Event) => {
+      if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target)) return;
+      setMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenu(null); };
+    document.addEventListener('mousedown', close);
+    document.addEventListener('scroll', closeScroll, true);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', close);
+      document.removeEventListener('scroll', closeScroll, true);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [menu]);
+  const openMenu = useCallback((e: React.MouseEvent, book: BookListItem) => {
+    e.preventDefault();
+    // Keep the menu on-screen near the right/bottom edges.
+    const x = Math.min(e.clientX, window.innerWidth - 240);
+    const y = Math.min(e.clientY, window.innerHeight - 120);
+    setMenu({ x, y, book });
+  }, []);
 
   const facetGenres = listing?.facets.genres ?? [];
   const visibleGenres = useMemo(() => {
@@ -239,7 +313,7 @@ function Library({
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
         <BookOpen size={22} />
-        <h2 style={{ margin: 0, fontSize: 'var(--mc-text-xl)', color: 'var(--mc-text-primary)' }}>Audiobooks</h2>
+        <h2 style={{ margin: 0, fontSize: 'var(--mc-text-xl)', color: 'var(--mc-text-primary)' }}>AuDDiobooks</h2>
         <span style={{ color: 'var(--mc-text-tertiary)', fontSize: 'var(--mc-text-sm)' }}>
           {listing ? `${listing.total.toLocaleString()} books` : ''}
         </span>
@@ -267,7 +341,7 @@ function Library({
           <span>🎨 Comic Panels</span>
         </a>
         <a
-          href="http://localhost:5050"
+          href="http://10.0.2.158:5050"
           target="_blank"
           rel="noopener noreferrer"
           style={{
@@ -370,6 +444,7 @@ function Library({
               <div key={b.id} style={{ position: 'relative', width: 120, flexShrink: 0 }}>
                 <button
                   onClick={() => onOpen(b.id)}
+                  onContextMenu={(e) => openMenu(e, b)}
                   title={`${b.title} — ch. ${b.chapter_idx + 1}`}
                   style={{ ...card, padding: 0, overflow: 'hidden', cursor: 'pointer', textAlign: 'left', display: 'flex', flexDirection: 'column', width: '100%' }}
                 >
@@ -413,6 +488,61 @@ function Library({
         </div>
       )}
 
+      {showReadNext && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <ListPlus size={16} color="var(--mc-text-secondary)" />
+            <h3 style={{ margin: 0, fontSize: 'var(--mc-text-base)', color: 'var(--mc-text-secondary)', fontWeight: 600 }}>To read next</h3>
+            <span style={{ color: 'var(--mc-text-tertiary)', fontSize: 'var(--mc-text-xs)' }}>
+              right-click any book to add
+            </span>
+          </div>
+          <div style={{ display: 'flex', gap: '0.85rem', overflowX: 'auto', paddingBottom: '0.5rem' }}>
+            {readNextItems.map((b) => (
+              <div key={b.id} style={{ position: 'relative', width: 120, flexShrink: 0 }}>
+                <button
+                  onClick={() => onOpen(b.id)}
+                  onContextMenu={(e) => openMenu(e, b)}
+                  title={b.title}
+                  style={{ ...card, padding: 0, overflow: 'hidden', cursor: 'pointer', textAlign: 'left', display: 'flex', flexDirection: 'column', width: '100%' }}
+                >
+                  <div style={{ aspectRatio: '2/3', background: 'var(--mc-bg-tertiary)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                    {b.cover
+                      ? <img src={b.cover} alt="" loading="lazy" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                      : <BookOpen size={24} color="var(--mc-text-tertiary)" />}
+                  </div>
+                  <div style={{ padding: '0.4rem 0.5rem' }}>
+                    <div style={{ fontSize: 'var(--mc-text-xs)', color: 'var(--mc-text-primary)', fontWeight: 600, lineHeight: 1.2, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{b.title}</div>
+                    <div style={{ fontSize: '0.65rem', color: 'var(--mc-text-tertiary)', marginTop: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{b.author || 'Unknown'}</div>
+                    {b.series && (
+                      <div style={{ fontSize: '0.6rem', color: 'var(--mc-accent-400, #fbbf24)', marginTop: 1, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        📚 {b.series}{b.series !== 'Stand-Alone' && b.series_index != null ? ` #${b.series_index}` : ''}
+                      </div>
+                    )}
+                  </div>
+                </button>
+                <button
+                  onClick={(e) => { e.stopPropagation(); onRemoveReadNext(b.id); }}
+                  title="Remove from To read next"
+                  style={{
+                    position: 'absolute', top: 4, right: 4, width: 22, height: 22,
+                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    borderRadius: '50%', border: 'none',
+                    background: 'rgba(0,0,0,0.55)', color: '#fff',
+                    cursor: 'pointer', fontSize: 12, lineHeight: 1,
+                    opacity: 0.7, zIndex: 2,
+                  }}
+                  onMouseEnter={(e) => (e.currentTarget.style.opacity = '1')}
+                  onMouseLeave={(e) => (e.currentTarget.style.opacity = '0.7')}
+                >
+                  <X size={11} />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {loading && !listing && (
         <div style={{ display: 'flex', justifyContent: 'center', padding: '3rem' }}>
           <Loader2 className="animate-spin" size={28} />
@@ -427,6 +557,7 @@ function Library({
           <button
             key={b.id}
             onClick={() => onOpen(b.id)}
+            onContextMenu={(e) => openMenu(e, b)}
             style={{ ...card, padding: 0, overflow: 'hidden', cursor: 'pointer', textAlign: 'left', display: 'flex', flexDirection: 'column', position: 'relative' }}
           >
             <div style={{ aspectRatio: '2/3', background: 'var(--mc-bg-tertiary)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -478,9 +609,59 @@ function Library({
           </button>
         </div>
       )}
+
+      {/* Card context menu */}
+      {menu && (
+        <div
+          ref={menuRef}
+          style={{
+            ...card,
+            position: 'fixed', left: menu.x, top: menu.y, zIndex: 1000,
+            minWidth: 220, padding: '0.3rem',
+            boxShadow: '0 8px 32px rgba(0,0,0,0.35)',
+            background: 'var(--mc-bg-elevated, var(--mc-bg-secondary))',
+          }}
+        >
+          <div style={{
+            padding: '0.35rem 0.6rem', fontSize: 'var(--mc-text-xs)',
+            color: 'var(--mc-text-tertiary)', fontWeight: 600,
+            whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 260,
+          }}>
+            {menu.book.title}
+          </div>
+          <button
+            onClick={() => { onOpen(menu.book.id); setMenu(null); }}
+            style={menuItemStyle}
+          >
+            <BookOpen size={14} /> Open
+          </button>
+          {readNextIds.has(menu.book.id) ? (
+            <button
+              onClick={() => { onRemoveReadNext(menu.book.id); setMenu(null); }}
+              style={menuItemStyle}
+            >
+              <ListX size={14} /> Remove from To read next
+            </button>
+          ) : (
+            <button
+              onClick={() => { onAddReadNext(menu.book.id); setMenu(null); }}
+              style={menuItemStyle}
+            >
+              <ListPlus size={14} /> Add to To read next
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
+
+const menuItemStyle: React.CSSProperties = {
+  display: 'flex', alignItems: 'center', gap: 8, width: '100%',
+  padding: '0.45rem 0.6rem', borderRadius: 'var(--mc-radius-sm)',
+  border: 'none', background: 'transparent', textAlign: 'left',
+  color: 'var(--mc-text-primary)', cursor: 'pointer', fontSize: 'var(--mc-text-sm)',
+};
 
 function GenreDropdown({
   options, selected, onToggle, facetCountByName,
@@ -634,10 +815,11 @@ function Reader({ bookId, onBack }: { bookId: number; onBack: () => void }) {
   }, [bookId]);
 
   // read-mode local state
-  const [mode, setMode] = useState<'listen' | 'read'>('listen');
-  // Sync URL hash for AudioMiniPlayer to know when to hide itself
+  const [mode, setMode] = useState<'listen' | 'read' | 'book'>('listen');
+  // Sync URL hash for AudioMiniPlayer to know when to hide itself (same
+  // hash for Read and Book — both are full-viewport reading views).
   useEffect(() => {
-    if (mode === 'read') {
+    if (mode !== 'listen') {
       window.location.hash = 'read';
     } else if (window.location.hash === '#read') {
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
@@ -691,14 +873,33 @@ function Reader({ bookId, onBack }: { bookId: number; onBack: () => void }) {
     return () => ro.disconnect();
   }, [mode]);
 
+  // ---- Book mode: fetch the chapter's real (lightly cleaned) HTML ----
+  // Unlike Read mode's paginated plain-text segments, Book mode renders the
+  // chapter's actual markup (italics, headings, scene breaks, images) via
+  // dangerouslySetInnerHTML — see app/api/books/_lib/epub.ts:chapterHtml().
+  const [bookHtml, setBookHtml] = useState('');
+  const [bookHtmlLoading, setBookHtmlLoading] = useState(false);
+  useEffect(() => {
+    if (mode !== 'book') return;
+    let alive = true;
+    setBookHtmlLoading(true);
+    fetch(`/api/books/${bookId}/chapter/${chapterIdx}/html`)
+      .then((r) => r.json())
+      .then((d) => { if (alive) setBookHtml(d.html || ''); })
+      .catch(() => { if (alive) setBookHtml(''); })
+      .finally(() => { if (alive) setBookHtmlLoading(false); });
+    if (viewportRef.current) viewportRef.current.scrollTop = 0;
+    return () => { alive = false; };
+  }, [mode, chapterIdx, bookId]);
+
   // auto-hide read toolbar
   const scheduleHideBar = useCallback(() => {
     if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
     if (mode !== 'read') return;
     hideTimerRef.current = setTimeout(() => {
-      if (!showToc) setShowReadBar(false);
+      if (!showToc && !showBookmarks) setShowReadBar(false);
     }, 3000);
-  }, [mode, showToc]);
+  }, [mode, showToc, showBookmarks]);
 
   const revealBar = useCallback(() => {
     setShowReadBar(true);
@@ -706,7 +907,7 @@ function Reader({ bookId, onBack }: { bookId: number; onBack: () => void }) {
   }, [scheduleHideBar]);
 
   // reading should be quiet
-  useEffect(() => { if (mode === 'read') setPlaying(false); }, [mode, setPlaying]);
+  useEffect(() => { if (mode !== 'listen') setPlaying(false); }, [mode, setPlaying]);
 
   // Center the active segment in the text panel's visible viewport.
   // The panel has overflow:auto and we manipulate its scrollTop
@@ -759,20 +960,38 @@ function Reader({ bookId, onBack }: { bookId: number; onBack: () => void }) {
     const measurer = measureRef.current;
     if (!measurer || !viewport.w || !viewport.h) return;
 
-    const colW = landscape ? viewport.w / 2 : viewport.w;
-
+    // Mirror the render's exact DOM structure so paragraph widths match perfectly.
+    // The measurer creates the same flex + column layout as the rendered page,
+    // guaranteeing measured paragraph heights = actual rendered heights.
     measurer.innerHTML = '';
+    measurer.style.display = 'flex';
+    measurer.style.flexDirection = landscape ? 'row' : 'column';
+    measurer.style.gap = landscape ? '2.5rem' : '0';
+    measurer.style.padding = landscape ? '2rem 3rem' : '2rem 1.5rem';
+    measurer.style.width = `${viewport.w}px`;
+    measurer.style.boxSizing = 'border-box';
     measurer.style.fontSize = `${fontSize}px`;
     measurer.style.lineHeight = '1.65';
-    measurer.style.padding = landscape ? '2rem 3rem' : '2rem 1.5rem';
-    measurer.style.width = `${colW}px`;
+    measurer.style.textAlign = 'justify';
+    measurer.style.hyphens = 'auto';
 
-    for (const seg of segments) {
-      const p = document.createElement('p');
-      p.textContent = seg;
-      p.style.margin = '0 0 0.85rem';
-      p.style.textIndent = '1.5em';
-      measurer.appendChild(p);
+    // Create column divs matching render layout exactly
+    const leftCol = document.createElement('div');
+    if (landscape) {
+      leftCol.style.flex = '0 0 calc(50% - 1.25rem)';
+      leftCol.style.paddingRight = '2.5rem';
+    } else {
+      leftCol.style.flex = '1';
+    }
+    leftCol.style.overflow = 'hidden';
+    measurer.appendChild(leftCol);
+
+    let rightCol: HTMLElement | null = null;
+    if (landscape) {
+      rightCol = document.createElement('div');
+      rightCol.style.flex = '0 0 calc(50% - 1.25rem)';
+      rightCol.style.overflow = 'hidden';
+      measurer.appendChild(rightCol);
     }
 
     // Column height = pane height minus the page's vertical padding (2rem top +
@@ -783,28 +1002,61 @@ function Reader({ bookId, onBack }: { bookId: number; onBack: () => void }) {
     const segPage: number[] = [];
     let cur: { left: string[]; right: string[] } = { left: [], right: [] };
     let side: 'left' | 'right' = 'left';
+    let curCol: HTMLElement = leftCol;
     let top = 0;
 
-    const paras = measurer.children;
-    // offsetHeight excludes the paragraph's bottom margin — count it too, or the
-    // accumulated margins overfill the page and the last lines get clipped.
-    const mb = parseFloat(getComputedStyle(paras[0] as HTMLElement).marginBottom) || 0;
-    for (let i = 0; i < paras.length; i++) {
-      const h = (paras[i] as HTMLElement).offsetHeight + mb;
+    for (let i = 0; i < segments.length; i++) {
+      const p = document.createElement('p');
+      p.textContent = segments[i];
+      p.style.margin = '0 0 0.85rem';
+      p.style.textIndent = '1.5em';
+      curCol.appendChild(p);
+
+      // offsetHeight excludes the paragraph's bottom margin — count it too, or
+      // accumulated margins overfill the page and the last lines get clipped.
+      const mb = parseFloat(getComputedStyle(p).marginBottom) || 0;
+      const h = p.offsetHeight + mb;
+
       if (top + h > colH && top > 0) {
+        // Remove the paragraph that didn't fit — it goes on the next page/column
+        curCol.removeChild(p);
+
         if (landscape && side === 'left') {
           side = 'right';
+          curCol = rightCol!;
           top = 0;
+          // Re-add to the right column
+          const p2 = document.createElement('p');
+          p2.textContent = segments[i];
+          p2.style.margin = '0 0 0.85rem';
+          p2.style.textIndent = '1.5em';
+          curCol.appendChild(p2);
+          const h2 = p2.offsetHeight + (parseFloat(getComputedStyle(p2).marginBottom) || 0);
+          cur[side].push(segments[i]);
+          segPage[i] = pages.length;
+          top = h2;
         } else {
           pages.push(cur);
           cur = { left: [], right: [] };
           side = 'left';
+          curCol = leftCol;
           top = 0;
+          // Re-add to the new page's left column
+          const p2 = document.createElement('p');
+          p2.textContent = segments[i];
+          p2.style.margin = '0 0 0.85rem';
+          p2.style.textIndent = '1.5em';
+          curCol.appendChild(p2);
+          const h2 = p2.offsetHeight + (parseFloat(getComputedStyle(p2).marginBottom) || 0);
+          cur[side].push(segments[i]);
+          segPage[i] = pages.length;
+          top = h2;
         }
+      } else {
+        cur[side].push(segments[i]);
+        segPage[i] = pages.length;
+        top += h;
       }
-      cur[side].push(segments[i]);
-      segPage[i] = pages.length; // page this paragraph lands on
-      top += h;
     }
     if (cur.left.length || cur.right.length) pages.push(cur);
     if (!pages.length) pages.push({ left: [], right: [] });
@@ -868,9 +1120,9 @@ function Reader({ bookId, onBack }: { bookId: number; onBack: () => void }) {
   // Pages are recalculated by the pagination effect above, which depends on
   // `landscape` (driven by the resize listener) and `fontSize`.
 
-  // fullscreen when reading
+  // fullscreen when reading (Read or Book)
   useEffect(() => {
-    if (mode === 'read') {
+    if (mode === 'read' || mode === 'book') {
       const t = setTimeout(() => { document.documentElement.requestFullscreen?.().catch(() => {}); }, 100);
       return () => clearTimeout(t);
     } else {
@@ -929,7 +1181,8 @@ function Reader({ bookId, onBack }: { bookId: number; onBack: () => void }) {
     return <div style={{ display: 'flex', justifyContent: 'center', padding: '3rem' }}><Loader2 className="animate-spin" size={28} /></div>;
   }
 
-  const curChapter = book.chapters[chapterIdx];
+  const curChapter = book.chapters.find((ch) => ch.idx === chapterIdx);
+  const curChNum = book.chapters.findIndex((ch) => ch.idx === chapterIdx);
   const theme = READER_THEMES[readerTheme];
 
   return (
@@ -941,7 +1194,7 @@ function Reader({ bookId, onBack }: { bookId: number; onBack: () => void }) {
         </button>
         <div style={{ flex: 1 }} />
         <ThemeToggle />
-        <ModeToggle mode={mode} setMode={(m) => { setMode(m); if (m === 'read') revealBar(); }} />
+        <ModeToggle mode={mode} setMode={(m) => { setMode(m); if (m === 'read' || m === 'book') revealBar(); }} />
       </div>
 
       {/* cover + meta (shown in both modes) */}
@@ -988,7 +1241,7 @@ function Reader({ bookId, onBack }: { bookId: number; onBack: () => void }) {
                   {curChapter ? curChapter.title : '—'}
                 </div>
                 <div style={{ color: 'var(--mc-text-tertiary)', fontSize: 'var(--mc-text-xs)' }}>
-                  Chapter {chapterIdx + 1} / {book.chapterCount} &middot; segment {segments.length ? segIdx + 1 : 0}/{segments.length}
+                  Chapter {curChNum >= 0 ? curChNum + 1 : '?'} / {book.chapterCount} &middot; segment {segments.length ? segIdx + 1 : 0}/{segments.length}
                 </div>
               </div>
 
@@ -1090,8 +1343,11 @@ function Reader({ bookId, onBack }: { bookId: number; onBack: () => void }) {
         </>
       )}
 
-      {/* ========== READ MODE — paged, full-viewport ereader ========== */}
-      {mode === 'read' && (
+      {/* ========== READ / BOOK MODE — full-viewport ereader shell ==========
+          Read mode: paginated plain-text flip-view. Book mode: continuous-
+          scroll view of the chapter's actual HTML. They share this chrome
+          (top/bottom bars, TOC, bookmarks, theme, font size). */}
+      {(mode === 'read' || mode === 'book') && (
         <div style={{
           // height: 100dvh (not inset:0) so mobile browser chrome can't clip the bottom.
           position: 'fixed', top: 0, left: 0, right: 0, height: '100dvh', zIndex: 9999,
@@ -1099,8 +1355,25 @@ function Reader({ bookId, onBack }: { bookId: number; onBack: () => void }) {
           display: 'flex', flexDirection: 'column',
           overflow: 'hidden', userSelect: 'text',
         }}>
-          {/* Controls overlay */}
-          <div style={{ position: 'absolute', inset: 0, zIndex: 10, pointerEvents: showReadBar ? 'auto' : 'none', display: 'flex', flexDirection: 'column' }}>
+          {/* Controls overlay. In Book mode the bar never auto-hides (showReadBar
+              stays true), so this wrapper must only grab pointer events while a
+              drawer (TOC/bookmarks) is actually open — otherwise its own box
+              (position:absolute, inset:0, pointer-events:auto) sits on top of
+              the whole viewport and intercepts every click/wheel/scroll before
+              they ever reach the scrollable content underneath, even though the
+              wrapper's transparent middle child was set to pointer-events:none
+              (that only excludes the CHILD from hit-testing — the hit-test then
+              falls back to the wrapper's own box, not through to what's behind
+              it). The top/bottom bars re-enable pointer-events:auto on
+              themselves explicitly below, so they stay clickable regardless of
+              this wrapper's value. */}
+          <div style={{
+            position: 'absolute', inset: 0, zIndex: 10,
+            pointerEvents: mode === 'book'
+              ? (showBookmarks || showToc ? 'auto' : 'none')
+              : (showReadBar || showBookmarks || showToc) ? 'auto' : 'none',
+            display: 'flex', flexDirection: 'column',
+          }}>
             {/* Top bar */}
             <div style={{
               padding: '0.75rem 1rem',
@@ -1133,7 +1406,7 @@ function Reader({ bookId, onBack }: { bookId: number; onBack: () => void }) {
               <ModeToggle mode={mode} setMode={(m) => { setMode(m); }} />
             </div>
 
-            {/* Center tap reveals the bars */}
+            {/* Center tap reveals the bars (Read mode only) */}
             <div style={{ flex: 1 }} onClick={revealBar} />
 
             {/* Bottom toolbar */}
@@ -1151,7 +1424,7 @@ function Reader({ bookId, onBack }: { bookId: number; onBack: () => void }) {
               <button onClick={prevChapter} title="Previous chapter" style={floatBtn(readerTheme)}><ChevronLeft size={16} /></button>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ fontSize: 13, fontWeight: 600, lineHeight: 1.2 }}>{curChapter?.title || '—'}</div>
-                <div style={{ fontSize: 11, opacity: 0.7 }}>Chapter {chapterIdx + 1} / {book.chapterCount}</div>
+                <div style={{ fontSize: 11, opacity: 0.7 }}>Chapter {curChNum >= 0 ? curChNum + 1 : '?'} / {book.chapterCount}</div>
               </div>
               <button onClick={nextChapter} title="Next chapter" style={floatBtn(readerTheme)}><ChevronRight size={16} /></button>
               <div style={{ width: 1, height: 24, background: theme.border }} />
@@ -1186,7 +1459,7 @@ function Reader({ bookId, onBack }: { bookId: number; onBack: () => void }) {
                   <strong style={{ fontSize: 13 }}>Chapters</strong>
                   <button onClick={() => setShowToc(false)} style={{ ...floatBtn(readerTheme), background: 'transparent' }}><X size={14} /></button>
                 </div>
-                {book.chapters.map((ch) => (
+                {book.chapters.map((ch, displayIdx) => (
                   <button key={ch.idx}
                     onClick={() => { setShowToc(false); loadChapter(ch.idx, false, 0); }}
                     style={{
@@ -1195,7 +1468,7 @@ function Reader({ bookId, onBack }: { bookId: number; onBack: () => void }) {
                       border: 'none', color: ch.idx === chapterIdx ? '#fff' : theme.panelText,
                       cursor: 'pointer', borderRadius: 8, fontSize: 13,
                     }}>
-                    {ch.idx + 1}. {ch.title}
+                    {displayIdx + 1}. {ch.title}
                   </button>
                 ))}
               </div>
@@ -1245,86 +1518,124 @@ function Reader({ bookId, onBack }: { bookId: number; onBack: () => void }) {
             )}
           </div>
 
-          {/* Single-page renderer: only the CURRENT page is mounted. There is no
-              adjacent page in the DOM, so nothing can bleed in from the side and
-              there is no off-screen track to accidentally pan/drag (the failure
-              seen on tablets). Turning a page swaps the content in place with a
-              short fade — nothing slides, so no transform/measurement can drift. */}
-          <style>{`@keyframes mcPageIn { from { opacity: .25 } to { opacity: 1 } }`}</style>
-          <div ref={viewportRef} onClick={handleReadTap} style={{ flex: 1, overflow: 'hidden', position: 'relative' }}>
-            {loadingChapter ? (
-              <div style={{ display: 'flex', justifyContent: 'center', padding: '3rem' }}>
-                <Loader2 className="animate-spin" size={28} />
-              </div>
-            ) : segments.length === 0 ? (
-              <div style={{ padding: '2rem 1.5rem', color: theme.muted, fontStyle: 'italic' }}>No readable text in this chapter.</div>
-            ) : (() => {
-              const cur = pageContents[Math.min(readPage, pageContents.length - 1)] ?? { left: [], right: [] };
-              return (
-                // key={readPage} remounts on every turn, retriggering the fade.
-                <div key={readPage} style={{
-                  position: 'absolute', inset: 0,
-                  display: 'flex',
-                  flexDirection: landscape ? 'row' : 'column',
-                  gap: landscape ? '2.5rem' : 0,
-                  padding: landscape ? '2rem 3rem' : '2rem 1.5rem',
-                  fontSize,
-                  lineHeight: 1.65,
-                  color: theme.text,
-                  textAlign: 'justify',
-                  hyphens: 'auto',
-                  boxSizing: 'border-box',
-                  overflow: 'hidden',
-                  animation: 'mcPageIn 0.18s ease',
-                }}>
-                  {/* Left column (or the only column in portrait) */}
-                  <div style={{
-                    flex: landscape ? '0 0 calc(50% - 1.25rem)' : 1,
-                    overflow: 'hidden',
-                    borderRight: landscape ? `1px solid ${theme.border}` : 'none',
-                    paddingRight: landscape ? '2.5rem' : 0,
-                  }}>
-                    {cur.left.map((seg, i) => (
-                      <p key={i} style={{ margin: '0 0 0.85rem', textIndent: '1.5em', orphans: 2, widows: 2 }}>{seg}</p>
-                    ))}
+          {mode === 'read' ? (
+            <>
+              {/* Single-page renderer: only the CURRENT page is mounted. There is no
+                  adjacent page in the DOM, so nothing can bleed in from the side and
+                  there is no off-screen track to accidentally pan/drag (the failure
+                  seen on tablets). Turning a page swaps the content in place with a
+                  short fade — nothing slides, so no transform/measurement can drift. */}
+              <style>{`@keyframes mcPageIn { from { opacity: .25 } to { opacity: 1 } }`}</style>
+              <div ref={viewportRef} onClick={handleReadTap} style={{ flex: 1, overflow: 'hidden', position: 'relative' }}>
+                {loadingChapter ? (
+                  <div style={{ display: 'flex', justifyContent: 'center', padding: '3rem' }}>
+                    <Loader2 className="animate-spin" size={28} />
                   </div>
-                  {/* Right column (landscape only) */}
-                  {landscape && (
-                    <div style={{ flex: '0 0 calc(50% - 1.25rem)', overflow: 'hidden' }}>
-                      {cur.right.map((seg, i) => (
-                        <p key={i} style={{ margin: '0 0 0.85rem', textIndent: '1.5em', orphans: 2, widows: 2 }}>{seg}</p>
-                      ))}
+                ) : segments.length === 0 ? (
+                  <div style={{ padding: '2rem 1.5rem', color: theme.muted, fontStyle: 'italic' }}>No readable text in this chapter.</div>
+                ) : (() => {
+                  const cur = pageContents[Math.min(readPage, pageContents.length - 1)] ?? { left: [], right: [] };
+                  return (
+                    // key={readPage} remounts on every turn, retriggering the fade.
+                    <div key={readPage} style={{
+                      position: 'absolute', inset: 0,
+                      display: 'flex',
+                      flexDirection: landscape ? 'row' : 'column',
+                      gap: landscape ? '2.5rem' : 0,
+                      padding: landscape ? '2rem 3rem' : '2rem 1.5rem',
+                      fontSize,
+                      lineHeight: 1.65,
+                      color: theme.text,
+                      textAlign: 'justify',
+                      hyphens: 'auto',
+                      boxSizing: 'border-box',
+                      overflow: 'hidden',
+                      animation: 'mcPageIn 0.18s ease',
+                    }}>
+                      {/* Left column (or the only column in portrait) */}
+                      <div style={{
+                        flex: landscape ? '0 0 calc(50% - 1.25rem)' : 1,
+                        overflow: 'hidden',
+                        borderRight: landscape ? `1px solid ${theme.border}` : 'none',
+                        paddingRight: landscape ? '2.5rem' : 0,
+                      }}>
+                        {cur.left.map((seg, i) => (
+                          <p key={i} style={{ margin: '0 0 0.85rem', textIndent: '1.5em', orphans: 2, widows: 2 }}>{seg}</p>
+                        ))}
+                      </div>
+                      {/* Right column (landscape only) */}
+                      {landscape && (
+                        <div style={{ flex: '0 0 calc(50% - 1.25rem)', overflow: 'hidden' }}>
+                          {cur.right.map((seg, i) => (
+                            <p key={i} style={{ margin: '0 0 0.85rem', textIndent: '1.5em', orphans: 2, widows: 2 }}>{seg}</p>
+                          ))}
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
-              );
-            })()}
-          </div>
+                  );
+                })()}
+              </div>
 
-          {/* Off-screen measurer used to split text into explicit pages */}
-          <div ref={measureRef} aria-hidden style={{
-            position: 'fixed', top: 0, left: 0,
-            visibility: 'hidden', pointerEvents: 'none', zIndex: -1,
-            boxSizing: 'border-box',
-          }} />
-
-          {/* Progress indicator — in-flow (flexShrink:0) so text never sits under it */}
-          <div style={{ flexShrink: 0, zIndex: 6, pointerEvents: 'none', background: theme.bg }}>
-            <div style={{ height: 2, background: theme.border }}>
-              <div style={{
-                height: '100%',
-                width: `${readTotalPages > 0 ? ((readPage + 1) / readTotalPages) * 100 : 0}%`,
-                background: 'var(--mc-primary-500)',
-                transition: 'width 0.2s',
+              {/* Off-screen measurer used to split text into explicit pages */}
+              <div ref={measureRef} aria-hidden style={{
+                position: 'fixed', top: 0, left: 0,
+                visibility: 'hidden', pointerEvents: 'none', zIndex: -1,
+                boxSizing: 'border-box',
               }} />
-            </div>
-            <div style={{
-              textAlign: 'center', padding: '0.35rem',
-              color: theme.text, fontSize: 11, opacity: 0.7,
-            }}>
-              Page {readPage + 1} of {readTotalPages} &middot; {Math.round(((readPage + 1) / readTotalPages) * 100)}%
-            </div>
-          </div>
+
+              {/* Progress indicator — in-flow (flexShrink:0) so text never sits under it */}
+              <div style={{ flexShrink: 0, zIndex: 6, pointerEvents: 'none', background: theme.bg }}>
+                <div style={{ height: 2, background: theme.border }}>
+                  <div style={{
+                    height: '100%',
+                    width: `${readTotalPages > 0 ? ((readPage + 1) / readTotalPages) * 100 : 0}%`,
+                    background: 'var(--mc-primary-500)',
+                    transition: 'width 0.2s',
+                  }} />
+                </div>
+                <div style={{
+                  textAlign: 'center', padding: '0.35rem',
+                  color: theme.text, fontSize: 11, opacity: 0.7,
+                }}>
+                  Page {readPage + 1} of {readTotalPages} &middot; {Math.round(((readPage + 1) / readTotalPages) * 100)}%
+                </div>
+              </div>
+            </>
+          ) : (
+            /* ========== BOOK MODE — continuous-scroll authentic HTML ========== */
+            <>
+              <style>{`
+                .mc-book-prose { color: ${theme.text}; }
+                .mc-book-prose p { margin: 0 0 1em; text-indent: 1.5em; }
+                .mc-book-prose p:first-of-type, .mc-book-prose h1 + p, .mc-book-prose h2 + p,
+                .mc-book-prose h3 + p, .mc-book-prose hr + p { text-indent: 0; }
+                .mc-book-prose h1, .mc-book-prose h2, .mc-book-prose h3 {
+                  margin: 1.5em 0 0.75em; line-height: 1.25; font-weight: 700; text-indent: 0;
+                }
+                .mc-book-prose em, .mc-book-prose i { font-style: italic; }
+                .mc-book-prose strong, .mc-book-prose b { font-weight: 700; }
+                .mc-book-prose blockquote { margin: 1em 2em; opacity: 0.85; font-style: italic; }
+                .mc-book-prose hr { border: none; text-align: center; margin: 2em auto; height: 1em; }
+                .mc-book-prose hr::before { content: '· · ·'; letter-spacing: 0.5em; color: ${theme.muted}; }
+                .mc-book-prose img, .mc-book-prose svg { max-width: 100%; height: auto; display: block; margin: 1.5em auto; border-radius: 6px; }
+              `}</style>
+              <div ref={viewportRef} style={{ flex: 1, overflow: 'auto', position: 'relative' }}>
+                {loadingChapter || bookHtmlLoading ? (
+                  <div style={{ display: 'flex', justifyContent: 'center', padding: '3rem' }}>
+                    <Loader2 className="animate-spin" size={28} />
+                  </div>
+                ) : !bookHtml ? (
+                  <div style={{ padding: '2rem 1.5rem', color: theme.muted, fontStyle: 'italic' }}>No readable content in this chapter.</div>
+                ) : (
+                  <div
+                    className="mc-book-prose"
+                    style={{ maxWidth: 720, margin: '0 auto', padding: '2rem 1.5rem', fontSize, lineHeight: 1.65 }}
+                    dangerouslySetInnerHTML={{ __html: bookHtml }}
+                  />
+                )}
+              </div>
+            </>
+          )}
         </div>
       )}
     </div>
@@ -1444,7 +1755,7 @@ function ThemeToggle() {
   );
 }
 
-function ModeToggle({ mode, setMode }: { mode: 'listen' | 'read'; setMode: (m: 'listen' | 'read') => void }) {
+function ModeToggle({ mode, setMode }: { mode: 'listen' | 'read' | 'book'; setMode: (m: 'listen' | 'read' | 'book') => void }) {
   return (
     <div style={{
       display: 'inline-flex', gap: 2, padding: 2,
@@ -1456,6 +1767,9 @@ function ModeToggle({ mode, setMode }: { mode: 'listen' | 'read'; setMode: (m: '
       </button>
       <button onClick={() => setMode('read')} style={modeToggleBtn(mode === 'read')}>
         <BookOpen size={14} /> Read
+      </button>
+      <button onClick={() => setMode('book')} style={modeToggleBtn(mode === 'book')}>
+        <Book size={14} /> Book
       </button>
     </div>
   );

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { existsSync, readFileSync } from 'fs';
+import { createWriteStream, existsSync, readFileSync } from 'fs';
 import { join, dirname } from 'path';
 import { DB_PATH } from '../../_lib/config';
 import { spawn } from 'child_process';
@@ -75,17 +75,26 @@ export async function POST(
   const child = spawn('python3', args, {
     cwd: process.cwd(),
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, LLAMASWAP_URL: process.env.LLAMASWAP_URL || 'http://127.0.0.1:10099/v1/chat/completions' },
+    // No LLAMASWAP_URL fallback here: the script's own default (9292) is the
+    // source of truth. A stale 10099 fallback in this route once pointed every
+    // UI-launched run at a dead port — all LLM calls failed silently and runs
+    // aborted with ~8 junk panels while CLI runs of the same script worked.
+    env: { ...process.env },
   });
 
   runningJobs.set(bookId, { pid: child.pid!, started: Date.now(), chapterIdx: fromChapter });
 
-  let output = '';
-  child.stdout?.on('data', (d: Buffer) => { output += d.toString(); });
-  child.stderr?.on('data', (d: Buffer) => { output += d.toString(); });
+  // Mirror the CLI convention (scripts write {id}.precompute.log) so UI runs
+  // leave the same audit trail — a failed run with no log is undebuggable.
+  const logStream = createWriteStream(join(PANELS_DIR, `${bookId}.precompute.log`), { flags: 'a' });
+  logStream.write(`\n===== UI precompute start ${new Date().toISOString()} (fromChapter=${fromChapter ?? 'none'}) =====\n`);
+  child.stdout?.on('data', (d: Buffer) => { logStream.write(d); });
+  child.stderr?.on('data', (d: Buffer) => { logStream.write(d); });
 
   child.on('exit', (code) => {
     console.log(`[precompute ${bookId}] exited code=${code}`);
+    logStream.write(`===== exited code=${code} ${new Date().toISOString()} =====\n`);
+    logStream.end();
     runningJobs.delete(bookId);
   });
 

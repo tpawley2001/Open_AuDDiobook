@@ -123,7 +123,7 @@ export default function CastButton() {
     if (!book || !bookId) return;
 
     const streamUrl = `${window.location.origin}/api/books/${bookId}/chapter/${cIdx}/stream?voice=${encodeURIComponent(voice)}&speed=${rate}`;
-    const title = book.chapters[cIdx]?.title || `Chapter ${cIdx + 1}`;
+    const title = book.chapters.find((ch) => ch.idx === cIdx)?.title || `Chapter ${cIdx + 1}`;
 
     const w = window as any;
     const MediaInfoCtor = w['chrome']?.cast?.media?.MediaInfo;

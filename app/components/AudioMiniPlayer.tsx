@@ -21,7 +21,8 @@ export default function AudioMiniPlayer({ onNavigateToBook }: MiniPlayerProps) {
   // Hide mini-player when the user is actively in the Reader's Read mode
   if (typeof window !== 'undefined' && window.location.hash === '#read') return null;
 
-  const curChapter = book.chapters[chapterIdx];
+  const curChapter = book.chapters.find((ch) => ch.idx === chapterIdx);
+  const curChNum = book.chapters.findIndex((ch) => ch.idx === chapterIdx);
 
   const handleOpen = () => {
     setOpenBookId(book.id);
@@ -66,7 +67,7 @@ export default function AudioMiniPlayer({ onNavigateToBook }: MiniPlayerProps) {
           {book.title}
         </div>
         <div style={{ color: 'var(--mc-text-tertiary)', fontSize: '0.65rem' }}>
-          {curChapter?.title || '—'} · Ch.{chapterIdx + 1}/{book.chapterCount}
+          {curChapter?.title || '—'} · Ch.{curChNum >= 0 ? curChNum + 1 : '?'}/{book.chapterCount}
         </div>
       </div>
 

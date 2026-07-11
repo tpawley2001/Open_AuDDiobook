@@ -6,7 +6,7 @@ import Audiobooks from './components/Audiobooks';
 import MobileAudiobooks from './components/MobileAudiobooks';
 import AudioMiniPlayer from './components/AudioMiniPlayer';
 
-// Standalone shell for the audiobooks app. Picks the touch-optimized mobile UI
+// Standalone shell for the AuDDiobooks app. Picks the touch-optimized mobile UI
 // below 768px and the desktop UI above it, mirroring how Mission Control's
 // shells chose between <MobileAudiobooks/> and <Audiobooks/>. Both are just the
 // "books view" — the surrounding chrome (provider + persistent mini-player)

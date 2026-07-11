@@ -32,6 +32,10 @@ function db(): DatabaseSync {
         created_at    TEXT
       );
       CREATE INDEX IF NOT EXISTS idx_bookmarks_book ON bookmarks(book_id);
+      CREATE TABLE IF NOT EXISTS read_next (
+        book_id   INTEGER PRIMARY KEY,
+        added_at  TEXT
+      );
     `);
   }
   return _db;
@@ -226,7 +230,7 @@ export function listBooks(opts: ListBooksOpts): ListResult {
                 genres, pubdate, indexed_at, listening_time_secs
            FROM books ${whereSql}
            ORDER BY ${opts.sort === 'added'
-             ? 'file_mtime IS NULL, file_mtime DESC, title'
+             ? 'indexed_at IS NULL, indexed_at DESC, title'
              : opts.sort === 'title'
              ? 'title COLLATE NOCASE, author_sort IS NULL, author_sort, author'
              : opts.sort === 'file_date'
@@ -336,6 +340,46 @@ export function saveProgress(p: {
     speed: p.speed ?? null,
     updated_at: new Date().toISOString(),
   });
+}
+
+// ============================ To Read Next ============================
+// A user-curated queue of books to pick up next — added from the library
+// grid (right-click on desktop, long-press on mobile), removed manually.
+
+export interface ReadNextItem extends Pick<BookRow,
+  'id' | 'title' | 'author' | 'series' | 'series_index' | 'has_cover' | 'listening_time_secs'> {
+  added_at: string | null;
+}
+
+// Newest additions first, so the freshest pick leads the strip.
+export function listReadNext(limit = 50): ReadNextItem[] {
+  return db().prepare(
+    `SELECT b.id, b.title, b.author, b.series, b.series_index, b.has_cover,
+            b.listening_time_secs, r.added_at
+       FROM read_next r
+       JOIN books b ON b.id = r.book_id
+      ORDER BY r.added_at DESC, r.book_id DESC
+      LIMIT :limit`
+  ).all({ limit }) as ReadNextItem[];
+}
+
+export function readNextIds(): number[] {
+  return (db().prepare('SELECT book_id FROM read_next').all() as
+    Array<{ book_id: number }>).map((r) => r.book_id);
+}
+
+export function addReadNext(bookId: number): boolean {
+  if (!getBook(bookId)) return false;
+  db().prepare(
+    `INSERT INTO read_next (book_id, added_at) VALUES (?, ?)
+     ON CONFLICT(book_id) DO NOTHING`
+  ).run(bookId, new Date().toISOString());
+  return true;
+}
+
+export function removeReadNext(bookId: number): boolean {
+  const result = db().prepare('DELETE FROM read_next WHERE book_id = ?').run(bookId);
+  return (result as { changes: number }).changes > 0;
 }
 
 // ============================ Bookmarks ============================

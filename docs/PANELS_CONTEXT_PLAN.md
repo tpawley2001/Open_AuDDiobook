@@ -122,6 +122,20 @@ path (`panels.ts`, UI) is **unchanged** — it just reads richer prompts.
   only **present** entities and keeping descriptions to one line each.
 
 ## Decisions (locked 2026-06-20)
-1. **Bible authoring:** HAND-AUTHOR key characters for best quality;
+1. **Bible authoring:** HAND-AUTHOR DCC1's ~5 key characters (Carl, Princess
+   Donut, Mordecai, the System/announcer aesthetic) for best quality;
    `build_bible.py` auto-draft is for all *other* books. The manual
    `<bookId>.bible.json` always wins.
+2. **Re-render:** After regenerating prompts, **clear `data/panels/img/9075/`
+   and re-render LAZILY** on-demand as the user listens (no big up-front GPU batch).
+3. (Still optional) Add a `panel.cast` debug field to spot bad entity detection —
+   include it; it's nearly free.
+
+## Next implementation steps (ready to start)
+1. Draft `data/panels/9075.bible.json` (hand-authored DCC1 cast) — review with
+   the maintainer before the regen.
+2. `scripts/build_bible.py <bookId>` for auto-draft (other books).
+3. Patch `precompute_panels.py`: load bible, `detect_entities`, rolling
+   WHERE/WHO/PREV, extended SYS_PROMPT, `panel.cast` field, schema version bump.
+4. Move old `9075.json` aside, re-run precompute for 9075, clear
+   `data/panels/img/9075/`, let it re-render lazily.

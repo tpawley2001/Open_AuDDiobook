@@ -205,6 +205,7 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
     if (srcChanged) {
       a.src = want;
       a.load();
+      segmentLoadedRef.current = false;
       // Defer play until canplay — calling play() immediately after src
       // change fails because the audio hasn't loaded yet, and the resulting
       // error triggers onError → advance → jump loop.
@@ -221,18 +222,36 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
     }
   }, [chapterIdx, segIdx, voice, playing, segments, rate, segUrl, bookId]);
 
-  // Deferred play: when src changes, wait for canplay before calling play()
+  // Deferred play: when src changes, wait for canplay before calling play().
+  // `a.play()` can reject silently (browser autoplay policy, intermittent
+  // NotAllowedError) — retry once after a short delay so a transient rejection
+  // doesn't leave the audio loaded but silent.
   useEffect(() => {
     const a = audioRef.current;
     if (!a) return;
-    const onCanPlay = () => {
-      if (pendingPlayRef.current) {
-        pendingPlayRef.current = false;
-        a.play().catch(() => {});
-      }
+    const tryPlay = () => {
+      if (!pendingPlayRef.current) return;
+      pendingPlayRef.current = false;
+      a.play().catch((err) => {
+        console.warn(`[audio] play() rejected: ${err.name || err.message} — retrying in 200ms`);
+        // Retry once: transient NotAllowedError / AbortError can happen on
+        // rapid segment transitions when the browser's autoplay gate flips.
+        setTimeout(() => {
+          if (pendingPlayRef.current) return; // already consumed by a later event
+          a.play().catch((e2) => {
+            console.warn(`[audio] play() retry also failed: ${e2.name || e2.message} — giving up`);
+          });
+        }, 200);
+      });
     };
+    const onCanPlay = () => tryPlay();
+    const onLoadedData = () => tryPlay();
     a.addEventListener('canplay', onCanPlay);
-    return () => a.removeEventListener('canplay', onCanPlay);
+    a.addEventListener('loadeddata', onLoadedData);
+    return () => {
+      a.removeEventListener('canplay', onCanPlay);
+      a.removeEventListener('loadeddata', onLoadedData);
+    };
   }, []);
 
   // apply rate live
@@ -258,44 +277,174 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
     }
   }, [saveProgress, loadChapter, book]);
 
-  // Track whether the current segment ever successfully loaded (canplay fired).
-  // If onError fires before canplay (TTS server down, 502), don't advance —
-  // just pause. Otherwise the player burns through every segment in a jump loop.
+  // Track whether the current segment successfully loaded (canplay fired).
+  // Used to distinguish "TTS server down / 502" (never loaded) from
+  // "transient mid-playback glitch" (loaded then errored mid-stream).
   const segmentLoadedRef = useRef(false);
-  const errorRetryRef = useRef(0);
-  const errorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Bounded per-segment retry counter so a failing segment retries with backoff
+  // instead of either dead-stopping (old behavior) or spinning forever. Keyed by
+  // segment so it resets whenever we move to a new segment.
+  const retryRef = useRef({ key: '', count: 0 });
+  const MAX_SEG_RETRIES = 5;
 
   const onCanPlay = useCallback(() => {
     segmentLoadedRef.current = true;
-    errorRetryRef.current = 0;
+    // Segment loaded OK — clear any accumulated retry count so a later,
+    // unrelated mid-stream glitch on this same segment gets a fresh budget.
+    retryRef.current = { key: '', count: 0 };
+    // Deferred play is handled by the separate useEffect listening on 'canplay'.
+    // This ref just flags that the segment loaded successfully.
   }, []);
+
+  // Stale-bundle guard: long-lived tabs kept running old player code for days,
+  // so shipped fixes (watchdog, beacons) never took effect. Poll the server
+  // boot id every 60s; when it changes, reload — immediately if idle, else at
+  // the next pause so we never interrupt playback.
+  const bootRef = useRef<string | null>(null);
+  const wantReloadRef = useRef(false);
+  useEffect(() => {
+    const check = async () => {
+      try {
+        const r = await fetch('/api/books/version');
+        const { boot } = await r.json();
+        if (bootRef.current === null) { bootRef.current = boot; return; }
+        if (boot !== bootRef.current) wantReloadRef.current = true;
+        if (wantReloadRef.current && !stateRef.current.playing) location.reload();
+      } catch { /* server restarting — try again next tick */ }
+    };
+    const iv = setInterval(check, 60_000);
+    check();
+    return () => clearInterval(iv);
+  }, []);
+  // also apply a pending reload the moment the user pauses
+  useEffect(() => {
+    if (!playing && wantReloadRef.current) location.reload();
+  }, [playing]);
+
+  // Fire-and-forget diagnostics beacon → /api/books/log → journalctl. Browser
+  // consoles are invisible after the fact; this puts client stall/error events
+  // next to the server-side TTS logs so cutout reports can be diagnosed.
+  const beacon = (msg: string) => {
+    try {
+      fetch('/api/books/log', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ msg }), keepalive: true,
+      }).catch(() => {});
+    } catch { /* never let diagnostics break playback */ }
+  };
 
   const onEnded = advance;
   const onError = useCallback(() => {
+    const a = audioRef.current;
     const s = stateRef.current;
     if (!s.playing) return;
-    if (!segmentLoadedRef.current) {
-      // TTS server is down or segment never loaded — stop the jump loop
-      setPlaying(false);
+    const code = a?.error?.code ?? -1;
+    const msg = a?.error?.message ?? 'unknown';
+    const hadLoaded = segmentLoadedRef.current;
+
+    // code=1 (MEDIA_ERR_ABORTED) is NORMAL — it fires every time a.src changes
+    // during segment transitions (a.load() aborts the previous stream). Do NOT
+    // pause on abort; the new segment's canplay → play chain takes over.
+    if (code === 1) return;
+
+    console.warn(`[audio] onError code=${code} msg="${msg}" loaded=${hadLoaded} seg=${s.chapterIdx}/${s.segIdx} book=${s.bookId}`);
+    beacon(`onError code=${code} msg="${msg}" loaded=${hadLoaded} seg=${s.bookId}/${s.chapterIdx}/${s.segIdx}`);
+
+    // Everything else is recoverable and should NOT dead-stop playback:
+    //   code=2 (NETWORK)        fetch choked — temp server/GPU hiccup
+    //   code=3 (DECODE)         corrupt/mid-stream glitch — reload fixes it
+    //   code=4 (SRC_NOT_SUPP.)  the route returned a 502 text body (Kokoro was
+    //                           busy) instead of audio — this was the silent
+    //                           dead-stop that made read-back "cut out"
+    // Retry the current segment with backoff, bounded by MAX_SEG_RETRIES so a
+    // genuinely poison segment doesn't loop forever. On exhaustion, skip past it
+    // and keep the book going rather than halting the whole session.
+    const segKey = `${s.bookId}/${s.chapterIdx}/${s.segIdx}`;
+    if (retryRef.current.key !== segKey) retryRef.current = { key: segKey, count: 0 };
+    retryRef.current.count += 1;
+
+    if (retryRef.current.count > MAX_SEG_RETRIES) {
+      console.warn(`[audio] seg ${segKey} failed ${MAX_SEG_RETRIES}x — skipping to next segment`);
+      beacon(`seg ${segKey} failed ${MAX_SEG_RETRIES}x — skipped`);
+      retryRef.current = { key: '', count: 0 };
+      advance();
       return;
     }
-    // Segment loaded but errored mid-play — retry with exponential backoff.
-    // Don't advance — the segment worked before, this is a transient blip.
-    // After 10 retries (~30s total), give up and pause so the user can
-    // manually resume rather than silently skipping content.
-    if (errorRetryRef.current < 10) {
-      errorRetryRef.current += 1;
-      const delay = Math.min(1000 * Math.pow(1.5, errorRetryRef.current), 8000);
-      if (errorTimerRef.current) clearTimeout(errorTimerRef.current);
-      errorTimerRef.current = setTimeout(() => {
-        const a = audioRef.current;
-        if (a && stateRef.current.playing) { a.load(); a.play().catch(() => {}); }
-      }, delay);
-      return;
+
+    segmentLoadedRef.current = false;
+    if (a) {
+      a.src = '';
+      a.removeAttribute('src');
+      a.load();
     }
-    // Exhausted retries — pause and let the user manually resume
-    setPlaying(false);
-  }, []);
+    const want = `/api/books/${s.bookId}/audio/${s.chapterIdx}/${s.segIdx}?voice=${encodeURIComponent(s.voice)}`;
+    const doLoad = () => {
+      if (!a || !audioRef.current) return;
+      const sr = stateRef.current;
+      if (!sr.playing) return; // user paused during the backoff delay
+      // Guard: only retry if still on the same segment (user didn't advance)
+      if (sr.chapterIdx !== s.chapterIdx || sr.segIdx !== s.segIdx) return;
+      a.src = want;
+      a.load();
+      pendingPlayRef.current = true;
+    };
+    if (code === 3 && retryRef.current.count === 1) {
+      // First decode glitch — retry immediately (likely corrupt in-flight data)
+      doLoad();
+    } else {
+      // Back off before retrying so a busy TTS server has time to recover.
+      // Grows 600ms → 1200ms → … capped, so we keep trying without hammering.
+      const delay = Math.min(600 * retryRef.current.count, 3000);
+      setTimeout(doLoad, delay);
+    }
+  }, [advance]);
+
+  // Watchdog: some failure modes never fire 'error' at all — a play() retry
+  // that gave up (element loaded but sitting paused, silent), a mid-stream
+  // network stall (only 'stalled'/'waiting' fire, which nothing handles), or
+  // a lost end-of-segment advance. In every case state says playing but
+  // currentTime stops moving, and the old behavior was a dead-stop the user
+  // had to fix with pause/play. Detect the freeze and kick the element:
+  // ended → advance; loaded-but-paused → play(); otherwise reload the
+  // segment. Kicks share onError's bounded retryRef budget so a poison
+  // segment still gets skipped rather than looping forever.
+  const wdRef = useRef({ t: -1, since: 0 });
+  useEffect(() => {
+    const iv = setInterval(() => {
+      const a = audioRef.current;
+      const s = stateRef.current;
+      const now = Date.now();
+      if (!a || !s.playing || !s.bookId || s.segCount === 0) { wdRef.current = { t: -1, since: now }; return; }
+      if (a.currentTime !== wdRef.current.t) { wdRef.current = { t: a.currentTime, since: now }; return; }
+      // still actively fetching (fresh synth can take a while) — give it longer
+      const fetching = a.networkState === HTMLMediaElement.NETWORK_LOADING &&
+                       a.readyState < HTMLMediaElement.HAVE_FUTURE_DATA;
+      const limit = fetching ? 45_000 : a.paused ? 8_000 : 15_000;
+      if (now - wdRef.current.since < limit) return;
+      wdRef.current = { t: a.currentTime, since: now };
+
+      if (a.ended) { advance(); return; } // ended but advance never happened
+
+      const segKey = `${s.bookId}/${s.chapterIdx}/${s.segIdx}`;
+      if (retryRef.current.key !== segKey) retryRef.current = { key: segKey, count: 0 };
+      retryRef.current.count += 1;
+      console.warn(`[audio] watchdog: frozen ${Math.round((limit) / 1000)}s+ (paused=${a.paused} net=${a.networkState} ready=${a.readyState}) seg=${segKey} kick #${retryRef.current.count}`);
+      beacon(`watchdog frozen ${Math.round(limit / 1000)}s paused=${a.paused} net=${a.networkState} ready=${a.readyState} t=${a.currentTime.toFixed(1)} seg=${segKey} kick#${retryRef.current.count}`);
+      if (retryRef.current.count > MAX_SEG_RETRIES) {
+        retryRef.current = { key: '', count: 0 };
+        advance();
+        return;
+      }
+      if (a.paused && a.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
+        a.play().catch(() => {}); // loaded but silent — just resume
+        return;
+      }
+      a.src = `/api/books/${s.bookId}/audio/${s.chapterIdx}/${s.segIdx}?voice=${encodeURIComponent(s.voice)}`;
+      a.load();
+      pendingPlayRef.current = true;
+    }, 4000);
+    return () => clearInterval(iv);
+  }, [advance]);
 
   const togglePlay = useCallback(() => setPlaying((p) => { if (p) saveProgress(); return !p; }), [saveProgress]);
   const prevChapter = useCallback(() => {
@@ -324,7 +473,7 @@ export function AudioPlayerProvider({ children }: { children: React.ReactNode })
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator) || typeof MediaMetadata === 'undefined') return;
     if (!book) { navigator.mediaSession.metadata = null; return; }
-    const chapterTitle = book.chapters[chapterIdx]?.title || `Chapter ${chapterIdx + 1}`;
+    const chapterTitle = book.chapters.find((ch) => ch.idx === chapterIdx)?.title || `Chapter ${chapterIdx + 1}`;
     navigator.mediaSession.metadata = new MediaMetadata({
       title: chapterTitle,
       artist: book.author || 'Unknown author',

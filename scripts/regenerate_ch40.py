@@ -9,13 +9,14 @@ scene-accurate prompts, then patches the plan JSON.
 
 import json, os, re, sys, time, urllib.request
 
-LLAMASWAP = os.environ.get("LLAMASWAP_URL", "http://127.0.0.1:9292/v1/chat/completions")
+LLAMASWAP = os.environ.get("LLAMASWAP_URL", "http://127.0.0.1:10099/v1/chat/completions")
 API = os.environ.get("AUDIOBOOKS_API", "http://127.0.0.1:3002")
-BOOK_ID = int(sys.argv[1]) if len(sys.argv) > 1 else 9074
-CHAPTER = int(sys.argv[2]) if len(sys.argv) > 2 else 9
-CHAPTER_END = int(sys.argv[3]) if len(sys.argv) > 3 else 999
+BOOK_ID = 9074
+CHAPTER = 9  # start from this chapter (first content chapter)
+CHAPTER_END = 999  # end at this chapter (999 = end of book)
 
-PANELS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "panels")
+PANELS_DIR = os.environ.get("PANELS_DIR", os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "panels"))
 PLAN_PATH = os.path.join(PANELS_DIR, f"{BOOK_ID}.json")
 BIBLE_PATH = os.path.join(PANELS_DIR, f"{BOOK_ID}.bible.json")
 

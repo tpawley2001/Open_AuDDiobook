@@ -5,7 +5,7 @@ import {
   Search, Play, Pause, SkipBack, SkipForward, ChevronLeft,
   ChevronRight, BookOpen, Loader2, Mic2, List, X, Filter,
   Calendar, Tag, Files, ChevronDown, RotateCcw, RotateCw,
-  ArrowLeft, MoreHorizontal, Clock,
+  ArrowLeft, MoreHorizontal, Clock, ListPlus, ListX,
 } from 'lucide-react';
 import { useAudioPlayer } from './AudioPlayerContext';
 import CastButton from './CastButton';
@@ -26,6 +26,7 @@ interface Listing {
   facets: { genres: GenreFacet[] };
 }
 interface ContinueItem extends BookListItem { chapter_idx: number; seg_idx: number; updated_at: string | null; }
+interface ReadNextItem extends BookListItem { added_at: string | null; }
 interface Chapter { idx: number; title: string; }
 interface Progress {
   chapter_idx: number; seg_idx: number; position_sec: number;
@@ -88,12 +89,17 @@ export default function MobileAudiobooks() {
   const [addedPreset, setAddedPreset] = useState('all');
   const [pubPreset, setPubPreset] = useState(0);
   const [hideDupes, setHideDupes] = useState(true);
-  const [sort, setSort] = useState<'author' | 'added' | 'title' | 'file_date'>('author');
+  const [sort, setSort] = useState<'author' | 'added' | 'title' | 'file_date'>('added');
   const [listing, setListing] = useState<Listing | null>(null);
   const [page, setPage] = useState(1);
   const [loadingList, setLoadingList] = useState(false);
   const [continueItems, setContinueItems] = useState<ContinueItem[]>([]);
+  const [readNextItems, setReadNextItems] = useState<ReadNextItem[]>([]);
   const [showFilters, setShowFilters] = useState(false);
+  // Long-press action sheet target (grid/strip card held down)
+  const [sheetBook, setSheetBook] = useState<BookListItem | null>(null);
+  const lpTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lpFired = useRef(false);
 
   const buildListUrl = useCallback((q: string, p: number) => {
     const sp = new URLSearchParams();
@@ -125,12 +131,22 @@ export default function MobileAudiobooks() {
     } catch { /* ignore */ }
   }, []);
 
+  const fetchReadNext = useCallback(async () => {
+    try {
+      const r = await fetch('/api/books/read-next');
+      const d = await r.json();
+      setReadNextItems(d.books || []);
+    } catch { /* ignore */ }
+  }, []);
+
   useEffect(() => {
     const t = setTimeout(() => fetchList(query, page), 300);
     return () => clearTimeout(t);
   }, [query, page, fetchList]);
   useEffect(() => { setPage(1); }, [query, selectedGenres, addedPreset, pubPreset, hideDupes, sort]);
-  useEffect(() => { if (openBookId === null) fetchContinue(); }, [openBookId, fetchContinue]);
+  useEffect(() => {
+    if (openBookId === null) { fetchContinue(); fetchReadNext(); }
+  }, [openBookId, fetchContinue, fetchReadNext]);
 
   const filtersActive = selectedGenres.length > 0 || addedPreset !== 'all' || pubPreset !== 0;
   const clearFilters = useCallback(() => {
@@ -152,8 +168,54 @@ export default function MobileAudiobooks() {
     } catch { /* ignore */ }
   }, []);
 
+  const handleAddReadNext = useCallback(async (id: number) => {
+    try {
+      await fetch('/api/books/read-next', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id }),
+      });
+      fetchReadNext();
+    } catch { /* ignore */ }
+  }, [fetchReadNext]);
+
+  const handleRemoveReadNext = useCallback(async (id: number) => {
+    try {
+      await fetch(`/api/books/read-next/${id}`, { method: 'DELETE' });
+      setReadNextItems(cur => cur.filter(b => b.id !== id));
+    } catch { /* ignore */ }
+  }, []);
+
+  // Long-press (touch) / long-tap-context-menu handlers for a card. iOS Safari
+  // never fires contextmenu, so a 500ms touch timer covers it; Android fires
+  // contextmenu on long-press, which we intercept to open the same sheet.
+  const longPress = useCallback((b: BookListItem) => ({
+    onTouchStart: () => {
+      lpFired.current = false;
+      lpTimer.current = setTimeout(() => {
+        lpFired.current = true;
+        (navigator as any).vibrate?.(10);
+        setSheetBook(b);
+      }, 500);
+    },
+    onTouchMove: () => { if (lpTimer.current) clearTimeout(lpTimer.current); },
+    onTouchEnd: () => { if (lpTimer.current) clearTimeout(lpTimer.current); },
+    onContextMenu: (e: React.MouseEvent) => {
+      e.preventDefault();
+      lpFired.current = true;
+      setSheetBook(b);
+    },
+  }), []);
+  // Suppress the tap that follows a long-press so it doesn't also open the book.
+  const guardedOpen = useCallback((id: number) => {
+    if (lpFired.current) { lpFired.current = false; return; }
+    handleOpen(id);
+  }, [handleOpen]);
+
   // ---- computed values (must be before any conditional return for hook rules) ----
   const showContinue = !query.trim() && !filtersActive && continueItems.length > 0;
+  const showReadNext = !query.trim() && !filtersActive && readNextItems.length > 0;
+  const readNextIds = useMemo(() => new Set(readNextItems.map(b => b.id)), [readNextItems]);
   const totalPages = listing ? Math.max(1, Math.ceil(listing.total / listing.pageSize)) : 1;
   const facetGenres = listing?.facets.genres ?? [];
   const visibleGenres = useMemo(() => {
@@ -324,11 +386,13 @@ export default function MobileAudiobooks() {
               {continueItems.map(b => (
                 <div key={b.id} style={{ position: 'relative', width: 130, flexShrink: 0, scrollSnapAlign: 'start' }}>
                   <button
-                    onClick={() => handleOpen(b.id)}
+                    onClick={() => guardedOpen(b.id)}
+                    {...longPress(b)}
                     style={{
                       width: '100%', padding: 0, border: 'none', background: 'none',
                       cursor: 'pointer', textAlign: 'left', display: 'flex', flexDirection: 'column',
-                    }}
+                      WebkitTouchCallout: 'none', userSelect: 'none',
+                    } as React.CSSProperties}
                   >
                     <div style={{
                       aspectRatio: '2/3', borderRadius: 8, overflow: 'hidden',
@@ -373,6 +437,70 @@ export default function MobileAudiobooks() {
           </div>
         )}
 
+        {/* To read next strip */}
+        {showReadNext && (
+          <div style={{ padding: '12px 12px 4px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 10 }}>
+              <ListPlus size={16} style={{ color: 'var(--mc-primary-400)' }} />
+              <h3 style={{ margin: 0, fontSize: '0.9375rem', fontWeight: 700, color: 'var(--mc-text-primary)' }}>
+                To Read Next
+              </h3>
+            </div>
+            <div style={{ display: 'flex', gap: 10, overflowX: 'auto', paddingBottom: 8, scrollSnapType: 'x mandatory' }}>
+              {readNextItems.map(b => (
+                <div key={b.id} style={{ position: 'relative', width: 130, flexShrink: 0, scrollSnapAlign: 'start' }}>
+                  <button
+                    onClick={() => guardedOpen(b.id)}
+                    {...longPress(b)}
+                    style={{
+                      width: '100%', padding: 0, border: 'none', background: 'none',
+                      cursor: 'pointer', textAlign: 'left', display: 'flex', flexDirection: 'column',
+                      WebkitTouchCallout: 'none', userSelect: 'none',
+                    } as React.CSSProperties}
+                  >
+                    <div style={{
+                      aspectRatio: '2/3', borderRadius: 8, overflow: 'hidden',
+                      background: 'var(--mc-bg-tertiary)',
+                      display: 'flex', alignItems: 'center', justifyContent: 'center',
+                      boxShadow: '0 2px 8px rgba(0,0,0,0.3)',
+                    }}>
+                      {b.cover
+                        ? <img src={b.cover} alt="" loading="lazy" draggable={false} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                        : <BookOpen size={28} color="var(--mc-text-tertiary)" />}
+                    </div>
+                    <div style={{ padding: '6px 2px' }}>
+                      <div style={{
+                        fontSize: '0.75rem', fontWeight: 600, color: 'var(--mc-text-primary)',
+                        lineHeight: 1.2, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden',
+                      }}>
+                        {b.title}
+                      </div>
+                      <div style={{
+                        fontSize: '0.6875rem', color: 'var(--mc-text-tertiary)', marginTop: 2,
+                        whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+                      }}>
+                        {b.author || 'Unknown'}
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    onClick={e => { e.stopPropagation(); handleRemoveReadNext(b.id); }}
+                    style={{
+                      position: 'absolute', top: 4, right: 4,
+                      width: 24, height: 24, borderRadius: '50%',
+                      border: 'none', background: 'rgba(0,0,0,0.6)', color: '#fff',
+                      display: 'flex', alignItems: 'center', justifyContent: 'center',
+                      cursor: 'pointer', fontSize: 12,
+                    }}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Book count */}
         <div style={{ padding: '4px 12px 8px' }}>
           <span style={{ fontSize: '0.75rem', color: 'var(--mc-text-tertiary)' }}>
@@ -395,11 +523,13 @@ export default function MobileAudiobooks() {
           {listing?.books.map(b => (
             <button
               key={b.id}
-              onClick={() => handleOpen(b.id)}
+              onClick={() => guardedOpen(b.id)}
+              {...longPress(b)}
               style={{
                 padding: 0, border: 'none', background: 'none',
                 cursor: 'pointer', textAlign: 'left', display: 'flex', flexDirection: 'column',
-              }}
+                WebkitTouchCallout: 'none', userSelect: 'none',
+              } as React.CSSProperties}
             >
               <div style={{
                 aspectRatio: '2/3', borderRadius: 8, overflow: 'hidden',
@@ -489,9 +619,82 @@ export default function MobileAudiobooks() {
         {/* Bottom spacer for mini-player */}
         <div style={{ height: 8 }} />
       </div>
+
+      {/* Long-press action sheet */}
+      {sheetBook && (
+        <div
+          onClick={() => setSheetBook(null)}
+          style={{
+            position: 'fixed', inset: 0, zIndex: 200,
+            background: 'rgba(0,0,0,0.5)',
+            display: 'flex', flexDirection: 'column', justifyContent: 'flex-end',
+          }}
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            style={{
+              background: 'var(--mc-bg-secondary)',
+              borderRadius: '16px 16px 0 0',
+              border: '1px solid var(--mc-border-default)',
+              borderBottom: 'none',
+              padding: '12px 16px calc(16px + env(safe-area-inset-bottom))',
+              display: 'flex', flexDirection: 'column', gap: 6,
+            }}
+          >
+            <div style={{
+              width: 36, height: 4, borderRadius: 2, background: 'var(--mc-border-default)',
+              alignSelf: 'center', marginBottom: 6,
+            }} />
+            <div style={{
+              fontSize: '0.875rem', fontWeight: 700, color: 'var(--mc-text-primary)',
+              lineHeight: 1.3, marginBottom: 2,
+            }}>
+              {sheetBook.title}
+            </div>
+            <div style={{ fontSize: '0.75rem', color: 'var(--mc-text-tertiary)', marginBottom: 8 }}>
+              {sheetBook.author || 'Unknown'}
+            </div>
+            <button
+              onClick={() => { const id = sheetBook.id; setSheetBook(null); handleOpen(id); }}
+              style={sheetBtn}
+            >
+              <Play size={18} /> Open book
+            </button>
+            {readNextIds.has(sheetBook.id) ? (
+              <button
+                onClick={() => { handleRemoveReadNext(sheetBook.id); setSheetBook(null); }}
+                style={sheetBtn}
+              >
+                <ListX size={18} /> Remove from To Read Next
+              </button>
+            ) : (
+              <button
+                onClick={() => { handleAddReadNext(sheetBook.id); setSheetBook(null); }}
+                style={sheetBtn}
+              >
+                <ListPlus size={18} /> Add to To Read Next
+              </button>
+            )}
+            <button
+              onClick={() => setSheetBook(null)}
+              style={{ ...sheetBtn, justifyContent: 'center', color: 'var(--mc-text-tertiary)' }}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
+
+const sheetBtn: React.CSSProperties = {
+  display: 'flex', alignItems: 'center', gap: 10,
+  width: '100%', minHeight: 48, padding: '10px 12px',
+  borderRadius: 12, border: '1px solid var(--mc-border-default)',
+  background: 'var(--mc-bg-tertiary)', color: 'var(--mc-text-primary)',
+  fontSize: '0.875rem', fontWeight: 600, cursor: 'pointer', textAlign: 'left',
+};
 
 // ============================================
 // NOW PLAYING — Full-screen music-player UX
@@ -654,43 +857,103 @@ function NowPlaying({ bookId, onBack }: { bookId: number; onBack: () => void }) 
     const measurer = measureRef.current;
     if (!measurer || !viewport.w || !viewport.h) return;
 
-    const colW = landscape ? viewport.w / 2 : viewport.w;
+    // Mirror the render's exact DOM structure so paragraph widths match perfectly.
+    // The measurer creates the same flex + column layout as the rendered page,
+    // guaranteeing measured paragraph heights = actual rendered heights.
     measurer.innerHTML = '';
+    measurer.style.display = 'flex';
+    measurer.style.flexDirection = landscape ? 'row' : 'column';
+    measurer.style.gap = landscape ? '2.5rem' : '0';
+    measurer.style.padding = landscape ? '2rem 3rem' : '2rem 1.5rem';
+    measurer.style.width = `${viewport.w}px`;
+    measurer.style.boxSizing = 'border-box';
     measurer.style.fontSize = `${fontSize}px`;
     measurer.style.lineHeight = '1.65';
-    measurer.style.padding = landscape ? '2rem 3rem' : '2rem 1.5rem';
-    measurer.style.width = `${colW}px`;
-    for (const seg of segments) {
-      const p = document.createElement('p');
-      p.textContent = seg;
-      p.style.margin = '0 0 0.85rem';
-      p.style.textIndent = '1.5em';
-      measurer.appendChild(p);
+    measurer.style.textAlign = 'justify';
+    measurer.style.hyphens = 'auto';
+
+    // Create column divs matching render layout exactly
+    const leftCol = document.createElement('div');
+    if (landscape) {
+      leftCol.style.flex = '0 0 calc(50% - 1.25rem)';
+      leftCol.style.paddingRight = '2.5rem';
+    } else {
+      leftCol.style.flex = '1';
+    }
+    leftCol.style.overflow = 'hidden';
+    measurer.appendChild(leftCol);
+
+    let rightCol: HTMLElement | null = null;
+    if (landscape) {
+      rightCol = document.createElement('div');
+      rightCol.style.flex = '0 0 calc(50% - 1.25rem)';
+      rightCol.style.overflow = 'hidden';
+      measurer.appendChild(rightCol);
     }
 
     // Column height = pane height minus the page's vertical padding (2rem top +
-    // 2rem bottom ≈ 64). The progress footer is now an in-flow sibling that takes
-    // its own space, so the pane height already excludes it — no extra reserve.
+    // 2rem bottom ≈ 64).
     const colH = viewport.h - 64;
     const pages: { left: string[]; right: string[] }[] = [];
     const segPage: number[] = [];
     let cur: { left: string[]; right: string[] } = { left: [], right: [] };
     let side: 'left' | 'right' = 'left';
+    let curCol: HTMLElement = leftCol;
     let top = 0;
-    const paras = measurer.children;
-    // offsetHeight excludes the paragraph's bottom margin — count it too, or the
-    // accumulated margins (≈0.85rem × paragraphs) overfill the page and the last
-    // lines get clipped.
-    const mb = parseFloat(getComputedStyle(paras[0] as HTMLElement).marginBottom) || 0;
-    for (let i = 0; i < paras.length; i++) {
-      const h = (paras[i] as HTMLElement).offsetHeight + mb;
+
+    for (let i = 0; i < segments.length; i++) {
+      const p = document.createElement('p');
+      p.textContent = segments[i];
+      p.style.margin = '0 0 0.85rem';
+      p.style.textIndent = '1.5em';
+      curCol.appendChild(p);
+
+      // offsetHeight excludes the paragraph's bottom margin — count it too, or
+      // accumulated margins (≈0.85rem × paragraphs) overfill the page and the last
+      // lines get clipped.
+      const mb = parseFloat(getComputedStyle(p).marginBottom) || 0;
+      const h = p.offsetHeight + mb;
+
       if (top + h > colH && top > 0) {
-        if (landscape && side === 'left') { side = 'right'; top = 0; }
-        else { pages.push(cur); cur = { left: [], right: [] }; side = 'left'; top = 0; }
+        // Remove the paragraph that didn't fit — it goes on the next page/column
+        curCol.removeChild(p);
+
+        if (landscape && side === 'left') {
+          side = 'right';
+          curCol = rightCol!;
+          top = 0;
+          // Re-add to the right column and measure
+          const p2 = document.createElement('p');
+          p2.textContent = segments[i];
+          p2.style.margin = '0 0 0.85rem';
+          p2.style.textIndent = '1.5em';
+          curCol.appendChild(p2);
+          const h2 = p2.offsetHeight + (parseFloat(getComputedStyle(p2).marginBottom) || 0);
+          cur[side].push(segments[i]);
+          segPage[i] = pages.length;
+          top = h2;
+        } else {
+          pages.push(cur);
+          cur = { left: [], right: [] };
+          side = 'left';
+          curCol = leftCol;
+          top = 0;
+          // Re-add to the new page's left column and measure
+          const p2 = document.createElement('p');
+          p2.textContent = segments[i];
+          p2.style.margin = '0 0 0.85rem';
+          p2.style.textIndent = '1.5em';
+          curCol.appendChild(p2);
+          const h2 = p2.offsetHeight + (parseFloat(getComputedStyle(p2).marginBottom) || 0);
+          cur[side].push(segments[i]);
+          segPage[i] = pages.length;
+          top = h2;
+        }
+      } else {
+        cur[side].push(segments[i]);
+        segPage[i] = pages.length;
+        top += h;
       }
-      cur[side].push(segments[i]);
-      segPage[i] = pages.length;
-      top += h;
     }
     if (cur.left.length || cur.right.length) pages.push(cur);
     if (!pages.length) pages.push({ left: [], right: [] });
@@ -786,7 +1049,8 @@ function NowPlaying({ bookId, onBack }: { bookId: number; onBack: () => void }) 
     );
   }
 
-  const curChapter = book.chapters[chapterIdx];
+  const curChapter = book.chapters.find((ch) => ch.idx === chapterIdx);
+  const curChNum = book.chapters.findIndex((ch) => ch.idx === chapterIdx);
   const segProgress = segments.length > 0 ? (segIdx + 1) / segments.length : 0;
   const theme = READER_THEMES[readerTheme];
 
@@ -872,7 +1136,7 @@ function NowPlaying({ bookId, onBack }: { bookId: number; onBack: () => void }) 
             </button>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontSize: 13, fontWeight: 600, lineHeight: 1.2 }}>{curChapter?.title || '—'}</div>
-              <div style={{ fontSize: 11, opacity: 0.7 }}>Chapter {chapterIdx + 1} / {book.chapterCount}</div>
+              <div style={{ fontSize: 11, opacity: 0.7 }}>Chapter {curChNum >= 0 ? curChNum + 1 : '?'} / {book.chapterCount}</div>
             </div>
             <button onClick={() => { nextChapter(); setReadPage(0); }} title="Next chapter" style={{
               display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
@@ -1053,7 +1317,7 @@ function NowPlaying({ bookId, onBack }: { bookId: number; onBack: () => void }) 
             {book.title}
           </div>
           <div style={{ fontSize: '0.75rem', color: 'var(--mc-text-tertiary)' }}>
-            {book.author || 'Unknown'} · Ch. {chapterIdx + 1}/{book.chapterCount}
+            {book.author || 'Unknown'} · Ch. {curChNum >= 0 ? curChNum + 1 : '?'}/{book.chapterCount}
           </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
@@ -1154,7 +1418,7 @@ function NowPlaying({ bookId, onBack }: { bookId: number; onBack: () => void }) 
             {curChapter?.title || '—'}
           </div>
           <div style={{ fontSize: '0.75rem', color: 'var(--mc-text-tertiary)' }}>
-            Chapter {chapterIdx + 1} of {book.chapterCount}
+            Chapter {curChNum >= 0 ? curChNum + 1 : '?'} of {book.chapterCount}
           </div>
         </div>
 
