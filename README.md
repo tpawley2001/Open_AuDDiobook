@@ -238,4 +238,4 @@ WantedBy=multi-user.target
 
 ## License
 
-MIT
+MIT — see [LICENSE](LICENSE). Copyright (c) 2026 Hillyard Tech.
