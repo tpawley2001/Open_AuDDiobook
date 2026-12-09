@@ -9,7 +9,7 @@ hints. Answers outside the taxonomy are dropped; books the model can't
 place are left blank rather than guessed.
 
 Usage:
-  python3 enrich_genres.py [--model granite4:latest] [--batch 8]
+  python3 enrich_genres.py [--model gemma4:e4b] [--batch 8]
                            [--limit N] [--dry-run]
 
 Run normalize_genres.py afterwards (belt-and-braces; output is already
@@ -93,8 +93,8 @@ def llm(model: str, user_msg: str, timeout: int = 240) -> str:
         if content:
             return content
         # Reasoning-mode models can return empty content unless thinking is
-        # disabled (see ops_gemma4_empty_content) — retry once with it off.
-        body["enable_thinking"] = False
+        # disabled (llama-server only honours it via chat_template_kwargs) — retry once with it off.
+        body["chat_template_kwargs"] = {"enable_thinking": False}
     return ""
 
 
@@ -142,7 +142,7 @@ def book_line(row) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--model", default="granite4:latest")
+    ap.add_argument("--model", default="gemma4:e4b")
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--limit", type=int, default=0, help="stop after N books (0 = all)")
     ap.add_argument("--dry-run", action="store_true")

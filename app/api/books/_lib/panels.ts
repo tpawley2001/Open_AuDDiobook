@@ -244,7 +244,7 @@ async function renderScene(bookId: number, p: PanelPlanItem): Promise<boolean> {
   if (!sub.ok) return false;
   const { prompt_id } = await sub.json();
   // Poll window must cover worst-case queue wait + render. While the v7
-  // precompute chain keeps granite4 on GPU1, ComfyUI thrash-swaps models and
+  // precompute chain keeps its LLM on GPU1, ComfyUI thrash-swaps models and
   // a render takes ~41s (vs ~13s on an empty card); 90s abandoned jobs that
   // then completed uncollected while the app resubmitted duplicates.
   for (let i = 0; i < 240; i++) {
@@ -348,7 +348,7 @@ let lastFreeAttempt = 0;
 
 // GPU-yield handshake with the v7 precompute chain: while panels are being
 // requested/rendered, keep data/panels/.render_active fresh; the precompute
-// script pauses its granite4 calls whenever the flag's mtime is recent, so
+// script pauses its LLM calls whenever the flag's mtime is recent, so
 // live renders get GPU1 to themselves (chain vs FLUX thrash turned ~13s
 // renders into 2.5-minute ones). Chain resumes ~2 min after the last touch.
 const RENDER_FLAG = join(PANELS_DIR, '.render_active');

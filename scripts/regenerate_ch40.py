@@ -56,7 +56,7 @@ def load_bible():
         return json.load(f)
 
 def llm(user_message):
-    body = {"model": "granite4:latest", "temperature": 0.6, "max_tokens": 350,
+    body = {"model": "gemma4:e4b", "chat_template_kwargs": {"enable_thinking": False}, "temperature": 0.6, "max_tokens": 350,
             "messages": [{"role": "system", "content": SYS_PROMPT},
                          {"role": "user", "content": user_message}]}
     r = urllib.request.Request(LLAMASWAP, data=json.dumps(body).encode(),

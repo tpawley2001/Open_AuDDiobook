@@ -126,7 +126,7 @@ Two additional services for the visual panel feature:
 
 1. **LLM** (prompt generation): An OpenAI-compatible chat completions API. Set `LLAMASWAP_URL` in `.env`.
    - Used by `scripts/precompute_panels.py` to analyze passages and generate structured scene descriptions
-   - Tested with llama-swap (granite4) but any compatible endpoint works
+   - Tested with llama-swap (gemma4:e4b, thinking off) but any compatible endpoint works
 
 2. **ComfyUI** (image rendering): A ComfyUI instance for text-to-image generation.
    - Set `COMFYUI_URL` in `.env` (default: `http://127.0.0.1:8188`)

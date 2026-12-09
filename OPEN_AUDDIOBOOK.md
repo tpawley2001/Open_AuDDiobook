@@ -110,7 +110,7 @@ EPUB Library ──► index_audiobooks.py ──► SQLite DB (data/audiobooks.
               
               precompute_panels.py     ──► Panel plans (data/panels/<id>.json)
                 ┌───────────────┐               │
-                │ LLM (granite4) │               ▼
+                │LLM (gemma4:e4b)│               ▼
                 │ extracts scene │       ComfyUI ◄── panels.ts ──► Panel PNGs
                 │ intent + bible │       (FLUX schnell)
                 └───────────────┘
@@ -258,7 +258,7 @@ Any OpenAI TTS API works — Kokoro, ElevenLabs, OpenAI TTS, etc.
 | `LLAMASWAP_URL` | `http://127.0.0.1:9292/v1/chat/completions` | OpenAI-compatible LLM for panel prompt generation |
 
 Two backend services needed for visual panels:
-1. **LLM** (OpenAI-compatible chat completions) — generates structured scene descriptions from passages. Tested with llama-swap + granite4.
+1. **LLM** (OpenAI-compatible chat completions) — generates structured scene descriptions from passages. Tested with llama-swap + gemma4:e4b (send `chat_template_kwargs: {"enable_thinking": false}` — with thinking on, gemma4 can spend the whole token budget reasoning and return empty content).
 2. **ComfyUI** — renders the final images. Uses FLUX.1 schnell fp8 (4 steps, CFG 1.0, 1216×832).
 
 ---
@@ -432,7 +432,7 @@ python3 scripts/precompute_panels.py <bookId> [--count] [--max N] [--model M] [-
 {
   "book_id": 9075,
   "title": "Dungeon Crawler Carl",
-  "model": "granite4:latest",
+  "model": "gemma4:e4b",
   "plan_version": 5,
   "scene_target_sec": 25,
   "generated_at": 1719244800,
@@ -529,9 +529,9 @@ Wants=kokoro-tts.service
 
 [Service]
 Type=simple
-User=tyson
-Group=tyson
-WorkingDirectory=/home/tyson/audiobooks-publish
+User=audiobooks
+Group=audiobooks
+WorkingDirectory=/opt/open-auddiobook
 ExecStart=/usr/bin/npm run start
 Restart=always
 RestartSec=5
@@ -554,7 +554,7 @@ WantedBy=multi-user.target
 | 8188 | ComfyUI |
 | 8882 | Kokoro TTS |
 | 9292 | llama-swap (LLM routing) |
-| 10099 | granite4 LLM direct endpoint (panel precompute) |
+| 10099 | optional dedicated LLM endpoint (panel precompute) |
 
 The app is pinned to 3002. Do not reassign.
 
@@ -604,7 +604,7 @@ curl -X POST http://127.0.0.1:8188/free -H 'Content-Type: application/json' -d '
 ```
 
 **Pitfall: Precompute is slow**
-granite4 on GPU0 does ~40 scenes/minute. A 300-page book with ~1400 scenes takes ~35 minutes. Resumable with `--from-chapter N`.
+gemma4:e4b takes ~23 s per 8-frame screenplay batch, so a 300-page book takes the better part of an hour. Resumable with `--from-chapter N`.
 
 **Pitfall: build_bible.py hallucinates**
 The auto-draft bible invents characters and gets visuals wrong. Always hand-author bibles for books you care about. Reuse cast from prior series entries.
@@ -709,7 +709,7 @@ Requires Node 22+ for `node:sqlite` built-in module. Check with `node --version`
 | Icons | lucide-react | ^0.577.0 |
 | TTS Backend | Kokoro TTS (or any OpenAI-compatible) | — |
 | Image Gen | ComfyUI + FLUX.1 schnell fp8 | — |
-| LLM Backend | llama-swap + granite4 | — |
+| LLM Backend | llama-swap + gemma4:e4b | — |
 | Python | CPython | 3.10+ |
 | Google Cast | Cast SDK | — |
 | Package Manager | npm | — |

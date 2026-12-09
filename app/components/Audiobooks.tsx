@@ -340,27 +340,29 @@ function Library({
         >
           <span>🎨 Comic Panels</span>
         </a>
-        <a
-          href="http://10.0.2.158:5050"
-          target="_blank"
-          rel="noopener noreferrer"
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '0.4rem',
-            padding: '0.4rem 0.75rem',
-            borderRadius: 'var(--mc-radius-md)',
-            background: 'var(--mc-primary-600)',
-            color: '#fff',
-            fontSize: 'var(--mc-text-sm)',
-            fontWeight: 600,
-            textDecoration: 'none',
-            border: '1px solid var(--mc-primary-500)',
-            cursor: 'pointer',
-          }}
-        >
-          <span>🔗 Open BookBot</span>
-        </a>
+        {process.env.NEXT_PUBLIC_BOOKBOT_URL && (
+          <a
+            href={process.env.NEXT_PUBLIC_BOOKBOT_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.4rem',
+              padding: '0.4rem 0.75rem',
+              borderRadius: 'var(--mc-radius-md)',
+              background: 'var(--mc-primary-600)',
+              color: '#fff',
+              fontSize: 'var(--mc-text-sm)',
+              fontWeight: 600,
+              textDecoration: 'none',
+              border: '1px solid var(--mc-primary-500)',
+              cursor: 'pointer',
+            }}
+          >
+            <span>🔗 Open BookBot</span>
+          </a>
+        )}
         <div style={{ position: 'relative', minWidth: 260 }}>
           <Search size={16} style={{ position: 'absolute', left: 10, top: 10, color: 'var(--mc-text-tertiary)' }} />
           <input

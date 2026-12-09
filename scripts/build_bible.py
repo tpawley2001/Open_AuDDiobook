@@ -44,7 +44,7 @@ def api_get(path):
     return json.load(urllib.request.urlopen(API + path, timeout=60))
 
 def llm(model, sys_prompt, user_msg):
-    body = {"model": model, "temperature": 0.4, "max_tokens": 1200,
+    body = {"model": model, "chat_template_kwargs": {"enable_thinking": False}, "temperature": 0.4, "max_tokens": 1200,
             "messages": [{"role": "system", "content": sys_prompt},
                          {"role": "user", "content": user_msg}]}
     r = urllib.request.Request(LLAMASWAP, data=json.dumps(body).encode(),
@@ -94,7 +94,7 @@ def build_chapter_summaries(book_id, max_chapters):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("book_id", type=int)
-    ap.add_argument("--model", default="granite4:latest")
+    ap.add_argument("--model", default="gemma4:e4b")
     ap.add_argument("--max-chapters", type=int, default=20)
     args = ap.parse_args()
 

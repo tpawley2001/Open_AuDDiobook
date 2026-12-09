@@ -36,7 +36,7 @@ audiobooks app. If you're a fresh agent, read this first, then
   thrashed GPU1 (renders degraded 13s→2.5min). panels.ts touches
   `data/panels/.render_active` while renders are queued/running; the
   precompute script pauses all LLM calls while that flag is <120s old
-  (checked in `llm_with_retry`), granite4 TTL-unloads (llama-swap ttl 300),
+  (checked in `llm_with_retry`), the LLM TTL-unloads (llama-swap ttl 300),
   and renders run at full speed (~18s measured). Chain auto-resumes ~2 min
   after render activity stops. Related tuning: FLOOR_MIB 2000→1000,
   renderScene history-poll 90s→240s. Beware: MC Gallery (:3001) also
@@ -63,7 +63,7 @@ audiobooks app. If you're a fresh agent, read this first, then
   `/etc/systemd/system/comfyui.service.d/override.conf` (`CUDA_VISIBLE_DEVICES=1`).
   Passwordless `sudo -n systemctl restart comfyui` works.
 - **llama-swap** — `http://127.0.0.1:9292/v1/chat/completions`, serves
-  `granite4:latest` for the offline prompt-gen step. GPU0.
+  `gemma4:e4b` (thinking off) for the offline prompt-gen step; was `granite4:latest` until 2026-12. GPU0.
 - GPU0 (8GB) = Kokoro TTS + llama-server (sacred, never disrupt). GPU1 (12GB) =
   ComfyUI render target + occasional llama tensor-split.
 

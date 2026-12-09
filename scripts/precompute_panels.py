@@ -2,7 +2,7 @@
 """Precompute the comic-panel plan for one book (P2 of the visual-audiobook feature).
 
 For a book it: walks content chapters -> groups text segments into ~25s "scenes"
-(by estimated spoken duration) -> for each scene asks a local LLM (granite4 via
+(by estimated spoken duration) -> for each scene asks a local LLM (gemma4:e4b via
 llama-swap) to extract a STRUCTURED illustration intent (scene type, key
 moment, who/where/lighting/camera, mood) -> deterministically composes the
 final SDXL prompt from that extraction + the character/location bible. Writes
@@ -40,7 +40,7 @@ v7 (2026-07-05): SCREENPLAY pass. Fixed ~25s buckets are now called FRAMES,
 and a new Pass A segments each chapter into NARRATIVE SCENES first (like
 scenes in a movie: one location, one cast, one lighting setup), producing a
 scene header ("slugline") that is LOCKED for every frame inside it:
-  - Pass A (screenplay): granite4 walks each chapter's frames in batches of 8
+  - Pass A (screenplay): the LLM walks each chapter's frames in batches of 8
     and decides same-scene/new-scene per frame; new scenes get {where, time,
     lighting, cast, mood, synopsis}. Cached+resumable at
     data/panels/<bookId>.screenplay.json.
@@ -84,7 +84,7 @@ PLAN_VERSION = 7  # v7: screenplay pass — chapters segmented into narrative
 
 # Pass A batch size: how many consecutive frames the screenplay LLM call
 # judges at once. Bigger = more context for boundary decisions but harder
-# JSON; 8 frames ≈ 800 words, comfortable inside granite4's 8192 ctx.
+# JSON; 8 frames ≈ 800 words, comfortable inside an 8192-token ctx.
 SCREENPLAY_BATCH = 8
 
 # Soft cap on scene length (frames). Single-location chapters legitimately
@@ -95,7 +95,7 @@ SCREENPLAY_BATCH = 8
 SCENE_MAX_FRAMES = 12
 
 # Abort the run if this many scenes in a row fail extraction — that means
-# the LLM backend is down (e.g. granite4 OOM next to FLUX on GPU1) and
+# the LLM backend is down (e.g. the LLM OOM next to FLUX on GPU1) and
 # continuing would fill the plan with junk fallback panels.
 MAX_CONSECUTIVE_FAILURES = 8
 
@@ -354,7 +354,7 @@ def api_get(path):
     return json.load(urllib.request.urlopen(API + path, timeout=60))
 
 def llm(model, sys_prompt, user_message, max_tokens=300, temperature=0.4):
-    body = {"model": model, "temperature": temperature, "max_tokens": max_tokens,
+    body = {"model": model, "chat_template_kwargs": {"enable_thinking": False}, "temperature": temperature, "max_tokens": max_tokens,
             "messages": [{"role": "system", "content": sys_prompt},
                          {"role": "user", "content": user_message}]}
     r = urllib.request.Request(LLAMASWAP, data=json.dumps(body).encode(),
@@ -364,7 +364,7 @@ def llm(model, sys_prompt, user_message, max_tokens=300, temperature=0.4):
 
 # GPU-yield handshake with the live renderer (panels.ts): the app touches
 # this flag while panels are queued/rendering for a listener. While the flag
-# is fresh we pause ALL LLM calls — granite4 goes idle, llama-swap TTL (300s)
+# is fresh we pause ALL LLM calls — the LLM goes idle, llama-swap TTL (300s)
 # unloads it, and FLUX gets GPU1 to itself (~13s/panel instead of the
 # 2.5-minute thrash when both share the card). We resume ~2 min after the
 # last render activity; the plan checkpoint/resume machinery makes the pause
@@ -390,7 +390,7 @@ def _wait_render_idle():
 
 # Reciprocal yield to the JOB PIPELINE's cover-letter generator: llm_guard.py
 # (OpenClawCoding/automation) touches this flag when gemma4:12b can't load
-# because GPU1 is occupied. Pause our granite4 calls while it's fresh so
+# because GPU1 is occupied. Pause our LLM calls while it's fresh so
 # llama-swap's single swap slot (and GPU1) go to the letters; the checkpoint/
 # resume machinery makes the pause free, same as the render-flag yield above.
 JOBS_FLAG = os.path.join(OUT_DIR, ".jobs_llm_active")
@@ -458,7 +458,7 @@ def _find_json_object(text):
     return None
 
 def _fix_unquoted_enums(raw, enum_map):
-    """Fix common granite4 JSON errors: unquoted enum values like
+    """Fix common small-LLM JSON errors (seen with granite4): unquoted enum values like
     "mood": grim  or  "scene_type": climax. Returns the patched string."""
     for field, allowed in enum_map.items():
         for val in allowed:
@@ -1280,7 +1280,7 @@ def main():
     ap.add_argument("book_id", type=int)
     ap.add_argument("--count", action="store_true")
     ap.add_argument("--max", type=int, default=0)
-    ap.add_argument("--model", default="granite4:latest")
+    ap.add_argument("--model", default="gemma4:e4b")
     ap.add_argument("--force", action="store_true",
                     help="Ignore resume cache; regenerate all prompts from scratch")
     ap.add_argument("--no-chapter-summaries", action="store_true",
@@ -1529,7 +1529,7 @@ def main():
             if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
                 save_plan()
                 sys.exit(f"ABORT: {consecutive_failures} consecutive LLM failures — "
-                         f"the LLM backend looks down (check llama-swap / granite4 "
+                         f"the LLM backend looks down (check llama-swap / the gemma4:e4b "
                          f"VRAM on GPU1). Progress checkpointed to {out_path}; "
                          f"failed panels are marked and will be retried on re-run.")
 
